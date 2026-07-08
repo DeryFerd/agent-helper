@@ -10,6 +10,9 @@ import (
 type Query struct {
 	Terms string
 	Count int
+	// Category selects an Exa vertical: "" (general web), "people", or "company".
+	// Brave ignores it and always performs a general web search.
+	Category string
 }
 
 // Provider is a single search backend (e.g. Exa or Brave).

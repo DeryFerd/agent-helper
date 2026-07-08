@@ -111,6 +111,46 @@ fi
 
 ---
 
+## Module: `people_search`
+
+Find **people** via Exa's people vertical (`category=people`).
+
+- **Command:** `agent-helper people_search [flags] <query words...>`
+- **When to use:** the user explicitly wants to find people — engineers, founders,
+  authors, employees, experts. Encode every constraint in the query (role,
+  company, seniority, location); domain and date filters are not supported.
+- **Same flags, output shape, and exit codes as `web_search`.** Each result is a
+  person: `title` is the name, `url` is usually a LinkedIn profile, and `snippet`
+  summarizes their current role, company, and location.
+- **Fallback:** Exa-only vertical. If Exa is unavailable it falls back to a
+  general Brave web search (not people-specific).
+
+```bash
+agent-helper people_search co-founders of Vercel
+agent-helper people_search --json "senior ML engineers at fintech startups"
+```
+
+## Module: `company_search`
+
+Find **companies** via Exa's company vertical (`category=company`).
+
+- **Command:** `agent-helper company_search [flags] <query words...>`
+- **When to use:** the user explicitly wants to find companies — startups,
+  vendors, competitors, organizations. Encode every constraint in the query
+  (industry, location, stage); domain and date filters are not supported.
+- **Same flags, output shape, and exit codes as `web_search`.** Each result is a
+  company: `title` is the name, `url` is the website, and `snippet` summarizes
+  founding year, headquarters, size, and description.
+- **Fallback:** Exa-only vertical. If Exa is unavailable it falls back to a
+  general Brave web search (not company-specific).
+
+```bash
+agent-helper company_search vector database startups
+agent-helper company_search --json "fintech companies in Switzerland"
+```
+
+---
+
 ## Configuration (keys)
 
 Set at least one provider key. Resolution order per key: **environment variable

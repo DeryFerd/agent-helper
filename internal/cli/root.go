@@ -28,7 +28,9 @@ func NewRootCommand() *cobra.Command {
 	})
 
 	// Register modules — one line per module.
-	root.AddCommand(search.NewCommand())
+	root.AddCommand(search.NewCommand())        // web_search
+	root.AddCommand(search.NewPeopleCommand())  // people_search (Exa people vertical)
+	root.AddCommand(search.NewCompanyCommand()) // company_search (Exa company vertical)
 
 	return root
 }

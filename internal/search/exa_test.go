@@ -51,6 +51,74 @@ func TestExaProvider_Success(t *testing.T) {
 	}
 }
 
+func TestExaProvider_PeopleCategory(t *testing.T) {
+	var gotBody exaRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"Tony Kovanen","url":"https://linkedin.com/in/x","entities":[{"type":"person","properties":{"name":"Tony Kovanen","location":"Finland","workHistory":[{"title":"Founding Engineer","company":{"name":"Mastra"}}]}}]}]}`))
+	}))
+	defer srv.Close()
+
+	p := newExaProvider(srv.Client(), "secret")
+	p.baseURL = srv.URL
+	resp, err := p.Search(context.Background(), Query{Terms: "co-founders of Vercel", Count: 2, Category: "people"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	// Vertical searches send category and omit type.
+	if gotBody.Category != "people" {
+		t.Errorf("category = %q, want people", gotBody.Category)
+	}
+	if gotBody.Type != "" {
+		t.Errorf("type = %q, want omitted for vertical search", gotBody.Type)
+	}
+	if got := resp.Results[0].Snippet; got != "Founding Engineer at Mastra · Finland" {
+		t.Errorf("person snippet = %q", got)
+	}
+}
+
+func TestExaProvider_CompanyCategory(t *testing.T) {
+	var gotBody exaRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"Qdrant","url":"https://qdrant.tech/","entities":[{"type":"company","properties":{"name":"Qdrant","foundedYear":2021,"description":"Open-source vector search engine.","headquarters":{"city":"Berlin","country":"Germany"},"workforce":{"total":102}}}]}]}`))
+	}))
+	defer srv.Close()
+
+	p := newExaProvider(srv.Client(), "secret")
+	p.baseURL = srv.URL
+	resp, err := p.Search(context.Background(), Query{Terms: "vector database startups", Count: 2, Category: "company"})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if gotBody.Category != "company" {
+		t.Errorf("category = %q, want company", gotBody.Category)
+	}
+	want := "Founded 2021 · Berlin, Germany · 102 employees — Open-source vector search engine."
+	if got := resp.Results[0].Snippet; got != want {
+		t.Errorf("company snippet = %q, want %q", got, want)
+	}
+}
+
+func TestExaProvider_GeneralSendsTypeNoCategory(t *testing.T) {
+	var gotBody exaRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewDecoder(r.Body).Decode(&gotBody)
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+	p := newExaProvider(srv.Client(), "secret")
+	p.baseURL = srv.URL
+	if _, err := p.Search(context.Background(), Query{Terms: "x", Count: 1}); err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if gotBody.Type != "auto" || gotBody.Category != "" {
+		t.Errorf("general search body = %+v, want type=auto category empty", gotBody)
+	}
+}
+
 func TestExaProvider_StatusMapping(t *testing.T) {
 	cases := []struct {
 		status    int

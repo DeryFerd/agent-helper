@@ -16,6 +16,10 @@ The first module is **`web_search`**.
   - **Brave Search** ([brave.com/search/api](https://brave.com/search/api/)) is the fallback,
     used automatically when Exa is unavailable (monthly/quota limit, invalid key, or a
     transient error), or when only `BRAVE_API_KEY` is set.
+- **`people_search`** / **`company_search`** — Exa vertical searches for people and
+  companies (`category=people` / `category=company`). Results carry structured details:
+  role/company/location for people; founding year/HQ/size/description for companies.
+  (Exa-only; if Exa is unavailable they fall back to a general Brave web search.)
 - Agent-friendly output: readable text by default, `--json` for structured consumption.
 - Results always go to **stdout**; notices and errors always go to **stderr**, so `--json`
   stays parseable even when a fallback notice is printed.
@@ -89,6 +93,10 @@ The query can be passed unquoted (all positional args are joined) or quoted:
 agent-helper web_search golang context cancellation
 agent-helper web_search --json -n 5 "rust async runtime"
 agent-helper web_search --provider brave "open source llm"
+
+# Exa verticals — search explicitly for people or companies:
+agent-helper people_search co-founders of Vercel
+agent-helper company_search --json "vector database startups"
 ```
 
 ### Flags

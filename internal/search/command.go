@@ -18,8 +18,53 @@ const (
 	maxCount     = 25
 )
 
-// NewCommand returns the `web_search` module command.
+// commandSpec parameterizes a search subcommand. An empty category is a general
+// web search; "people" and "company" select Exa verticals.
+type commandSpec struct {
+	use      string
+	aliases  []string
+	short    string
+	long     string
+	example  string
+	category string
+}
+
+// NewCommand returns the general `web_search` module command.
 func NewCommand() *cobra.Command {
+	return newSearchCommand(commandSpec{
+		use:     "web_search [query...]",
+		aliases: []string{"web-search", "search"},
+		short:   "Search the web via Exa (primary) with Brave fallback",
+		long:    webSearchLong,
+		example: webSearchExample,
+	})
+}
+
+// NewPeopleCommand returns the `people_search` command (Exa people vertical).
+func NewPeopleCommand() *cobra.Command {
+	return newSearchCommand(commandSpec{
+		use:      "people_search [query...]",
+		aliases:  []string{"people-search", "people"},
+		short:    "Search for people via Exa's people vertical",
+		long:     peopleSearchLong,
+		example:  peopleSearchExample,
+		category: "people",
+	})
+}
+
+// NewCompanyCommand returns the `company_search` command (Exa company vertical).
+func NewCompanyCommand() *cobra.Command {
+	return newSearchCommand(commandSpec{
+		use:      "company_search [query...]",
+		aliases:  []string{"company-search", "company"},
+		short:    "Search for companies via Exa's company vertical",
+		long:     companySearchLong,
+		example:  companySearchExample,
+		category: "company",
+	})
+}
+
+func newSearchCommand(spec commandSpec) *cobra.Command {
 	var (
 		count    int
 		asJSON   bool
@@ -29,57 +74,17 @@ func NewCommand() *cobra.Command {
 	)
 
 	cmd := &cobra.Command{
-		Use:     "web_search [query...]",
-		Aliases: []string{"web-search", "search"},
-		Short:   "Search the web via Exa (primary) with Brave fallback",
-		Long: `Search the web and print results for an AI agent to read.
-
-WHEN TO USE
-  Look up current information, documentation, APIs, or sources on the web —
-  anything outside your own knowledge or that may have changed recently.
-
-USAGE
-  agent-helper web_search [flags] <query words...>
-  The query is every positional argument joined with spaces; quoting is optional.
-
-PROVIDERS
-  Exa is queried first. Brave Search is used automatically as a fallback when Exa
-  is unavailable (quota/monthly limit, invalid key, or a transient error). Keys
-  come from EXA_API_KEY / BRAVE_API_KEY (environment or ~/.config/agent-helper/env).
-
-OUTPUT
-  Results go to stdout; notices and errors go to stderr (so --json stays clean).
-
-  Default (text): a header line, then one numbered block per result —
-      Provider: exa — 3 results for "query"
-
-      1. <title>
-         <url>
-         <snippet>
-
-  With --json: a single JSON object —
-      {"query":"...","provider":"exa|brave",
-       "results":[{"title":"...","url":"...","snippet":"..."}]}
-
-  Snippets are capped (~300 chars) to keep output compact; pass --full to return
-  them uncapped. Zero results is a success (exit 0) and prints:
-  No results found for "query".
-
-EXIT CODES
-  0   success (including zero results)
-  1   runtime failure (network, all providers failed, timeout)
-  2   usage error (bad flags/args, empty query)
-  3   config error (no API key configured)
-  130 canceled (SIGINT)`,
-		Example: `  agent-helper web_search golang context cancellation
-  agent-helper web_search --json -n 5 "rust async runtime"
-  agent-helper web_search --provider brave "open source llm"`,
+		Use:           spec.use,
+		Aliases:       spec.aliases,
+		Short:         spec.short,
+		Long:          spec.long,
+		Example:       spec.example,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			terms := strings.TrimSpace(strings.Join(args, " "))
 			if terms == "" {
-				return &UsageError{Msg: "missing search query; usage: agent-helper web_search [query...]"}
+				return &UsageError{Msg: "missing search query; usage: agent-helper " + commandName(spec.use) + " [query...]"}
 			}
 			if count < minCount {
 				count = minCount
@@ -113,7 +118,7 @@ EXIT CODES
 			ctx, cancel := context.WithTimeout(cmd.Context(), effTimeout)
 			defer cancel()
 
-			resp, err := orch.Search(ctx, Query{Terms: terms, Count: count})
+			resp, err := orch.Search(ctx, Query{Terms: terms, Count: count, Category: spec.category})
 			if err != nil {
 				return err
 			}
@@ -129,4 +134,12 @@ EXIT CODES
 	cmd.Flags().BoolVar(&full, "full", false, "return full snippets (no length cap)")
 
 	return cmd
+}
+
+// commandName returns the first token of a cobra Use string (e.g. "web_search").
+func commandName(use string) string {
+	if fields := strings.Fields(use); len(fields) > 0 {
+		return fields[0]
+	}
+	return use
 }
