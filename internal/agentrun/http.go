@@ -10,23 +10,45 @@ import (
 	"time"
 )
 
-// transientError marks a failure worth retrying while polling (rate limit, 5xx,
-// network blip). Fatal errors (bad key, bad request) are returned bare.
+// transientError marks a failure worth retrying (rate limit, request timeout,
+// 5xx, network blip, truncated body). Fatal errors (bad key, bad request) are
+// returned bare.
 type transientError struct{ err error }
 
 func (e *transientError) Error() string { return e.err.Error() }
 func (e *transientError) Unwrap() error { return e.err }
 
-// isTransient reports whether err is a retry-worthy polling failure.
+// isTransient reports whether err is a retry-worthy failure.
 func isTransient(err error) bool {
 	var te *transientError
 	return errors.As(err, &te)
 }
 
+// stripTransient removes a leading transientError marker so a terminal wrapper
+// built around err no longer reports as transient (isTransient == false), while
+// still preserving the underlying cause for errors.Is/As.
+func stripTransient(err error) error {
+	var te *transientError
+	if errors.As(err, &te) {
+		return te.err
+	}
+	return err
+}
+
+// transientStatus reports whether an HTTP status is worth retrying: request
+// timeout (408), too early (425), rate limit (429), or any 5xx.
+func transientStatus(code int) bool {
+	switch code {
+	case http.StatusRequestTimeout, http.StatusTooEarly, http.StatusTooManyRequests:
+		return true
+	}
+	return code >= 500
+}
+
 // statusError maps a non-2xx status to an error, appending a short slice of the
 // response body so Exa's own detail (e.g. "invalid outputSchema: …") reaches the
-// user instead of a bare HTTP code. Rate limits and 5xx are marked transient
-// (retryable during polling); auth/payment/bad-request are fatal.
+// user instead of a bare HTTP code. Retryable statuses (see transientStatus) are
+// marked transient; auth/payment/bad-request and other 4xx are fatal.
 func statusError(action string, resp *http.Response) error {
 	code := resp.StatusCode
 	if code >= 200 && code < 300 {
@@ -41,6 +63,8 @@ func statusError(action string, resp *http.Response) error {
 		msg += fmt.Sprintf("payment required (HTTP %d) — Exa credits/limit exhausted", code)
 	case code == http.StatusBadRequest || code == http.StatusUnprocessableEntity: // 400/422
 		msg += fmt.Sprintf("request rejected (HTTP %d)", code)
+	case code == http.StatusRequestTimeout || code == http.StatusTooEarly: // 408/425
+		msg += fmt.Sprintf("temporarily unavailable (HTTP %d)", code)
 	case code == http.StatusTooManyRequests: // 429
 		msg += fmt.Sprintf("rate limited (HTTP %d)", code)
 	case code >= 500: // 5xx
@@ -53,8 +77,8 @@ func statusError(action string, resp *http.Response) error {
 	}
 
 	err := errors.New(msg)
-	if code == http.StatusTooManyRequests || code >= 500 {
-		return &transientError{err: err} // retryable while polling
+	if transientStatus(code) {
+		return &transientError{err: err} // retryable
 	}
 	return err
 }
@@ -66,13 +90,6 @@ func bodySnippet(body io.Reader) string {
 	const snippetLimit = 512
 	data, _ := io.ReadAll(io.LimitReader(body, snippetLimit))
 	return strings.Join(strings.Fields(string(data)), " ")
-}
-
-// drainClose drains and closes a response body so the keep-alive connection can be
-// reused, then closed. Safe to defer immediately after a successful Do.
-func drainClose(body io.ReadCloser) {
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxResponseBytes))
-	_ = body.Close()
 }
 
 // sleep waits d, or returns early with the context error if the context ends

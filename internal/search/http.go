@@ -2,20 +2,8 @@ package search
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 )
-
-// maxResponseBytes caps how much of any provider response body we read, guarding
-// against hostile or accidentally huge payloads.
-const maxResponseBytes = 10 << 20 // 10 MiB
-
-// drainClose drains and closes a response body so the keep-alive connection can
-// be reused, then closed. Safe to defer immediately after a successful Do.
-func drainClose(body io.ReadCloser) {
-	_, _ = io.Copy(io.Discard, io.LimitReader(body, maxResponseBytes))
-	_ = body.Close()
-}
 
 // classifyStatus maps a non-2xx HTTP status to a typed error that drives the
 // fallback policy. It returns nil for 2xx.

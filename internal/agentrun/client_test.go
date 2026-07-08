@@ -235,6 +235,99 @@ func TestRun_RetriesTransientPollErrors(t *testing.T) {
 	}
 }
 
+func TestRun_RetriesTransientCreate(t *testing.T) {
+	var posts int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// First create 503 (transient), then succeeds — create must retry too.
+		if atomic.AddInt32(&posts, 1) < 2 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"run_c","status":"completed"}`))
+	}))
+	defer srv.Close()
+
+	run, err := newTestClient(srv).Run(context.Background(), Request{Query: "q"})
+	if err != nil {
+		t.Fatalf("Run: %v, want transient create retried", err)
+	}
+	if run.Status != statusCompleted {
+		t.Errorf("status = %q, want completed", run.Status)
+	}
+	if atomic.LoadInt32(&posts) < 2 {
+		t.Errorf("posts = %d, want >= 2 (create retried)", posts)
+	}
+}
+
+func TestRun_RetriesTruncatedPollBody(t *testing.T) {
+	var polls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"id":"run_t","status":"running"}`))
+			return
+		}
+		// First poll returns a 200 with a truncated body (decode error), then completes.
+		if atomic.AddInt32(&polls, 1) < 2 {
+			_, _ = w.Write([]byte(`{"id":"run_t","stat`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"run_t","status":"completed"}`))
+	}))
+	defer srv.Close()
+
+	run, err := newTestClient(srv).Run(context.Background(), Request{Query: "q"})
+	if err != nil {
+		t.Fatalf("Run: %v, want truncated poll body retried", err)
+	}
+	if run.Status != statusCompleted {
+		t.Errorf("status = %q, want completed", run.Status)
+	}
+}
+
+func TestRun_RetriesRequestTimeoutStatus(t *testing.T) {
+	var polls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"id":"run_408","status":"running"}`))
+			return
+		}
+		// 408 Request Timeout is transient and must be retried, not fatal.
+		if atomic.AddInt32(&polls, 1) < 2 {
+			w.WriteHeader(http.StatusRequestTimeout)
+			return
+		}
+		_, _ = w.Write([]byte(`{"id":"run_408","status":"completed"}`))
+	}))
+	defer srv.Close()
+
+	if _, err := newTestClient(srv).Run(context.Background(), Request{Query: "q"}); err != nil {
+		t.Fatalf("Run: %v, want 408 retried", err)
+	}
+}
+
+func TestRun_GiveUpErrorIsTerminal(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			_, _ = w.Write([]byte(`{"id":"run_g","status":"running"}`))
+			return
+		}
+		w.WriteHeader(http.StatusServiceUnavailable) // never recovers
+	}))
+	defer srv.Close()
+
+	_, err := newTestClient(srv).Run(context.Background(), Request{Query: "q"})
+	if err == nil {
+		t.Fatal("want give-up error after exhausting retries")
+	}
+	// The exhausted-retries error must be terminal so no higher layer re-retries it.
+	if isTransient(err) {
+		t.Errorf("give-up error still reports transient: %v", err)
+	}
+	if !strings.Contains(err.Error(), "after 5 transient errors") {
+		t.Errorf("error = %v, want give-up message naming the retry count", err)
+	}
+}
+
 func TestRun_ContextCanceledDuringPoll(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Never completes: always "running" so the loop keeps polling.

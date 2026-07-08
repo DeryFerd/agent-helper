@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/bepitulaz/agent-helper/internal/httpx"
 )
 
 const braveEndpoint = "https://api.search.brave.com/res/v1/web/search"
@@ -73,14 +75,14 @@ func (p *braveProvider) Search(ctx context.Context, q Query) (*Response, error) 
 	if err != nil {
 		return nil, fmt.Errorf("brave: request failed: %w", err)
 	}
-	defer drainClose(resp.Body)
+	defer httpx.DrainClose(resp.Body)
 
 	if err := classifyStatus(p.Name(), resp); err != nil {
 		return nil, err
 	}
 
 	var out braveResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, httpx.MaxResponseBytes)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("brave: decoding response: %w", err)
 	}
 

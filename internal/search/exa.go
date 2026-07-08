@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"github.com/bepitulaz/agent-helper/internal/httpx"
 )
 
 const exaEndpoint = "https://api.exa.ai/search"
@@ -121,14 +123,14 @@ func (p *exaProvider) Search(ctx context.Context, q Query) (*Response, error) {
 	if err != nil {
 		return nil, fmt.Errorf("exa: request failed: %w", err)
 	}
-	defer drainClose(resp.Body)
+	defer httpx.DrainClose(resp.Body)
 
 	if err := classifyStatus(p.Name(), resp); err != nil {
 		return nil, err
 	}
 
 	var out exaResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&out); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, httpx.MaxResponseBytes)).Decode(&out); err != nil {
 		return nil, fmt.Errorf("exa: decoding response: %w", err)
 	}
 

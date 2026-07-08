@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bepitulaz/agent-helper/internal/clierr"
+	"github.com/bepitulaz/agent-helper/internal/httpx"
 )
 
 // DefaultEndpoint is the Exa Agent API runs collection. The poll URL for a run is
@@ -24,11 +25,11 @@ import (
 const DefaultEndpoint = "https://api.exa.ai/agent/runs"
 
 const (
-	maxResponseBytes    = 10 << 20 // 10 MiB — guard against huge/hostile payloads
 	defaultPollInterval = 2 * time.Second
-	// maxTransientPolls bounds consecutive transient poll failures before we give
-	// up, independent of the overall deadline.
-	maxTransientPolls = 5
+	// maxTransientRetries bounds how many times a single request (the create, or
+	// one poll) is retried on transient failures before we give up, independent of
+	// the overall deadline.
+	maxTransientRetries = 5
 )
 
 // Terminal run states. Anything else ("queued", "running", …) means keep polling.
@@ -157,7 +158,7 @@ func (r *Run) isTerminal() bool {
 }
 
 // Run creates a run and polls until it reaches a terminal state, the context
-// deadline fires, or too many consecutive transient poll errors occur. It returns
+// deadline fires, or a single request exhausts its transient retries. It returns
 // the completed Run, or an error (ConfigError for a missing key; a plain runtime
 // error otherwise). A run that ends "failed"/"cancelled" is returned as an error.
 func (c *Client) Run(ctx context.Context, req Request) (*Run, error) {
@@ -165,40 +166,52 @@ func (c *Client) Run(ctx context.Context, req Request) (*Run, error) {
 		return nil, &clierr.ConfigError{Msg: "EXA_API_KEY is not set (required for exa_agent_run)"}
 	}
 
-	run, err := c.createRun(ctx, req)
+	run, err := c.retry(ctx, "creating run", func() (*Run, error) {
+		return c.createRun(ctx, req)
+	})
 	if err != nil {
 		return nil, err
 	}
 
-	transient := 0
-	for {
-		if run.isTerminal() {
-			return finish(run)
-		}
+	for !run.isTerminal() {
 		if err := sleep(ctx, c.pollEvery); err != nil {
 			return nil, err // context canceled or deadline exceeded
 		}
-
-		next, err := c.getRun(ctx, run.ID)
+		id := run.ID
+		run, err = c.retry(ctx, "polling run "+id, func() (*Run, error) {
+			return c.getRun(ctx, id)
+		})
 		if err != nil {
-			// Cancellation/deadline are fatal (surface the bare context error);
-			// a bad request is fatal; genuinely transient errors are retried until
-			// maxTransientPolls or the deadline.
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			if !isTransient(err) {
-				return nil, err
-			}
-			transient++
-			if transient >= maxTransientPolls {
-				return nil, fmt.Errorf("exa agent: polling run %s failed after %d transient errors: %w", run.ID, transient, err)
-			}
-			c.notice("notice: transient error polling run %s (%v); retrying\n", run.ID, err)
-			continue
+			return nil, err
 		}
-		transient = 0
-		run = next
+	}
+	return finish(run)
+}
+
+// retry runs op, retrying transient failures (rate limit, 5xx, timeout, network
+// blip, truncated body) up to maxTransientRetries times with a poll-interval
+// backoff. Context end and non-transient errors are returned immediately. The
+// give-up error is terminal — it does not report as transient — so callers never
+// re-retry an exhausted request.
+func (c *Client) retry(ctx context.Context, action string, op func() (*Run, error)) (*Run, error) {
+	for attempt := 1; ; attempt++ {
+		run, err := op()
+		if err == nil {
+			return run, nil
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err() // surface the bare context error for exit-code mapping
+		}
+		if !isTransient(err) {
+			return nil, err
+		}
+		if attempt >= maxTransientRetries {
+			return nil, fmt.Errorf("exa agent: %s failed after %d transient errors: %w", action, attempt, stripTransient(err))
+		}
+		c.notice("notice: transient error %s (%v); retrying\n", action, err)
+		if serr := sleep(ctx, c.pollEvery); serr != nil {
+			return nil, serr
+		}
 	}
 }
 
@@ -273,15 +286,17 @@ func (c *Client) do(req *http.Request, action string) (*Run, error) {
 		// path via the transientError's Unwrap.)
 		return nil, &transientError{err: fmt.Errorf("exa agent: %s: %w", action, err)}
 	}
-	defer drainClose(resp.Body)
+	defer httpx.DrainClose(resp.Body)
 
 	if err := statusError(action, resp); err != nil {
 		return nil, err
 	}
 
 	var run Run
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&run); err != nil {
-		return nil, fmt.Errorf("exa agent: decoding %s response: %w", action, err)
+	if err := json.NewDecoder(io.LimitReader(resp.Body, httpx.MaxResponseBytes)).Decode(&run); err != nil {
+		// A truncated/garbled body (mid-stream connection drop) is transient, like a
+		// pre-body network error — worth retrying rather than aborting a paid run.
+		return nil, &transientError{err: fmt.Errorf("exa agent: decoding %s response: %w", action, err)}
 	}
 	return &run, nil
 }
