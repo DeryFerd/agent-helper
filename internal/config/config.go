@@ -1,6 +1,12 @@
-// Package config loads runtime configuration from the environment, with an
+// Package config resolves runtime configuration from the environment, with an
 // optional key file as a fallback. No secrets or PII are ever hardcoded,
 // defaulted, or logged.
+//
+// It is deliberately service-agnostic: it does NOT know about any specific API
+// key or endpoint. Each module reads only the variables it needs via Config.Get
+// and validates them itself, so the CLI runs — and every other module keeps
+// working — even when a given service's key is unset. Adding a module never
+// requires editing this package.
 package config
 
 import (
@@ -10,49 +16,41 @@ import (
 	"time"
 )
 
-// Environment variables read by the CLI.
+// Cross-cutting environment variables owned by the CLI itself. Service-specific
+// variables (API keys, endpoint overrides) live in their owning modules and are
+// read through Config.Get.
 const (
-	EnvExaKey          = "EXA_API_KEY"
-	EnvBraveKey        = "BRAVE_API_KEY"
-	EnvTimeout         = "AGENT_HELPER_TIMEOUT"
-	EnvExaBaseURL      = "EXA_BASE_URL"        // optional: override the Exa /search endpoint (proxy/self-host/testing)
-	EnvExaAgentBaseURL = "EXA_AGENT_BASE_URL"  // optional: override the Exa Agent /agent/runs endpoint
-	EnvBraveBaseURL    = "BRAVE_BASE_URL"      // optional: override the Brave endpoint
-	EnvConfigPath      = "AGENT_HELPER_CONFIG" // optional: override the key-file location
+	EnvTimeout    = "AGENT_HELPER_TIMEOUT" // optional: request timeout as a Go duration
+	EnvConfigPath = "AGENT_HELPER_CONFIG"  // optional: override the key-file location
 )
 
 // DefaultTimeout bounds a single web_search invocation (Exa + any fallback).
 const DefaultTimeout = 20 * time.Second
 
-// Config holds resolved settings.
+// Config resolves settings from the environment, falling back to a key file. It
+// never fails and requires no specific key: a missing variable resolves to "".
 type Config struct {
-	ExaAPIKey       string
-	BraveAPIKey     string
-	Timeout         time.Duration
-	ExaBaseURL      string // empty = use the default Exa /search endpoint
-	ExaAgentBaseURL string // empty = use the default Exa /agent/runs endpoint
-	BraveBaseURL    string // empty = use the default Brave endpoint
+	Timeout time.Duration
+
+	file map[string]string // parsed key file; the real environment still wins in Get
 }
 
-// Load resolves configuration. For each setting the real environment takes
-// precedence; anything unset falls back to the key file (see ConfigPath). It
-// never fails: missing values yield empty strings, which callers validate.
+// Load reads the key file and resolves the cross-cutting settings. It does not
+// read or require any service key — use Get for those.
 func Load() Config {
-	file := loadKeyFile(ConfigPath())
-	get := func(key string) string {
-		if v := os.Getenv(key); v != "" {
-			return v
-		}
-		return file[key]
+	c := Config{file: loadKeyFile(ConfigPath())}
+	c.Timeout = parseDuration(c.Get(EnvTimeout), DefaultTimeout)
+	return c
+}
+
+// Get resolves an environment variable by name: the real environment wins, else
+// the key file, else "". This is how modules read their own API keys and endpoint
+// overrides without this package hardcoding any service.
+func (c Config) Get(name string) string {
+	if v := os.Getenv(name); v != "" {
+		return v
 	}
-	return Config{
-		ExaAPIKey:       get(EnvExaKey),
-		BraveAPIKey:     get(EnvBraveKey),
-		Timeout:         parseDuration(get(EnvTimeout), DefaultTimeout),
-		ExaBaseURL:      get(EnvExaBaseURL),
-		ExaAgentBaseURL: get(EnvExaAgentBaseURL),
-		BraveBaseURL:    get(EnvBraveBaseURL),
-	}
+	return c.file[name]
 }
 
 // ConfigPath returns the key-file location: $AGENT_HELPER_CONFIG if set, else

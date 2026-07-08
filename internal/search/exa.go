@@ -15,6 +15,12 @@ import (
 
 const exaEndpoint = "https://api.exa.ai/search"
 
+// Environment variables owned by the Exa provider.
+const (
+	envExaKey     = "EXA_API_KEY"  // shared with the exa_agent_run module (both use Exa)
+	envExaBaseURL = "EXA_BASE_URL" // optional: override the /search endpoint (proxy/self-host/testing)
+)
+
 // exaProvider is the primary search backend.
 type exaProvider struct {
 	client  *http.Client

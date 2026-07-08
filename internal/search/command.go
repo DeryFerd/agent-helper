@@ -100,12 +100,12 @@ func newSearchCommand(spec commandSpec) *cobra.Command {
 			}
 
 			orch, err := NewOrchestrator(Options{
-				ExaKey:       cfg.ExaAPIKey,
-				BraveKey:     cfg.BraveAPIKey,
+				ExaKey:       cfg.Get(envExaKey),
+				BraveKey:     cfg.Get(envBraveKey),
 				Provider:     provider,
 				Client:       httpx.New(),
-				ExaBaseURL:   cfg.ExaBaseURL,
-				BraveBaseURL: cfg.BraveBaseURL,
+				ExaBaseURL:   cfg.Get(envExaBaseURL),
+				BraveBaseURL: cfg.Get(envBraveBaseURL),
 				Notice: func(format string, a ...any) {
 					fmt.Fprintf(cmd.ErrOrStderr(), format, a...)
 				},

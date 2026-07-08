@@ -19,6 +19,12 @@ import (
 // runs can take minutes, so the default is far higher than web_search's.
 const defaultRunTimeout = 3 * time.Minute
 
+// Environment variables owned by this module.
+const (
+	envExaKey          = "EXA_API_KEY"        // shared with the search module (both use Exa)
+	envExaAgentBaseURL = "EXA_AGENT_BASE_URL" // optional: override the /agent/runs endpoint
+)
+
 // defaultSchema is sent when --schema is omitted: a permissive object schema that
 // still asks Exa for structured output (mirrors the documented default).
 var defaultSchema = json.RawMessage(`{"type":"object"}`)
@@ -69,9 +75,9 @@ func NewCommand() *cobra.Command {
 			}
 
 			client := NewClient(Options{
-				APIKey:   cfg.ExaAPIKey,
+				APIKey:   cfg.Get(envExaKey),
 				Client:   httpx.New(),
-				Endpoint: cfg.ExaAgentBaseURL,
+				Endpoint: cfg.Get(envExaAgentBaseURL),
 				Notice: func(format string, a ...any) {
 					fmt.Fprintf(cmd.ErrOrStderr(), format, a...)
 				},

@@ -54,18 +54,23 @@ Each setting is resolved from two sources, in order of precedence:
 The key file lets agents call the CLI from **any directory without exporting anything** —
 set your keys once and forget them.
 
-| Variable | Required? | Description |
-|----------|-----------|-------------|
-| `EXA_API_KEY` | Primary | Exa API key — https://dashboard.exa.ai |
-| `BRAVE_API_KEY` | Fallback | Brave Search API key — https://api-dashboard.search.brave.com |
-| `AGENT_HELPER_TIMEOUT` | Optional | `web_search` request timeout as a Go duration (e.g. `15s`). Default `20s`. |
-| `EXA_BASE_URL` | Optional | Override the Exa `/search` endpoint (proxy / self-host / testing). |
-| `EXA_AGENT_BASE_URL` | Optional | Override the Exa Agent `/agent/runs` endpoint (used by `exa_agent_run`). |
-| `BRAVE_BASE_URL` | Optional | Override the Brave endpoint. |
-| `AGENT_HELPER_CONFIG` | Optional | Override the key-file path. |
+**All keys are optional.** The CLI itself needs none — it runs, and `--help` works, with
+nothing configured. Each **module** reads only the variable(s) it needs and, if a required
+key is missing, rejects just that invocation with a config error (exit code `3`) while every
+other module keeps working. Configure only the services whose modules you actually use.
 
-At least one of `EXA_API_KEY` / `BRAVE_API_KEY` must be resolvable (`exa_agent_run`
-specifically requires `EXA_API_KEY`).
+| Variable | Needed by | Description |
+|----------|-----------|-------------|
+| `EXA_API_KEY` | `web_search`\*, `people_search`, `company_search`, `exa_agent_run` | Exa API key — https://dashboard.exa.ai |
+| `BRAVE_API_KEY` | `web_search` (fallback / standalone) | Brave Search API key — https://api-dashboard.search.brave.com |
+| `AGENT_HELPER_TIMEOUT` | `web_search` | Request timeout as a Go duration (e.g. `15s`). Default `20s`. |
+| `EXA_BASE_URL` | search modules | Override the Exa `/search` endpoint (proxy / self-host / testing). |
+| `EXA_AGENT_BASE_URL` | `exa_agent_run` | Override the Exa Agent `/agent/runs` endpoint. |
+| `BRAVE_BASE_URL` | `web_search` | Override the Brave endpoint. |
+| `AGENT_HELPER_CONFIG` | all | Override the key-file path. |
+
+\* `web_search` needs **either** `EXA_API_KEY` **or** `BRAVE_API_KEY` (Exa preferred, Brave
+fallback); the people/company verticals and `exa_agent_run` require `EXA_API_KEY`.
 
 ### Recommended: the key file
 

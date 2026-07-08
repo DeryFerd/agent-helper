@@ -16,6 +16,12 @@ import (
 
 const braveEndpoint = "https://api.search.brave.com/res/v1/web/search"
 
+// Environment variables owned by the Brave provider.
+const (
+	envBraveKey     = "BRAVE_API_KEY"  // fallback provider key
+	envBraveBaseURL = "BRAVE_BASE_URL" // optional: override the Brave endpoint
+)
+
 // braveMaxCount is the API's per-request result cap.
 const braveMaxCount = 20
 

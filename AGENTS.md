@@ -242,11 +242,18 @@ agent-helper exa_agent_run --schema @leads-schema.json "vector DB vendors with o
 
 ## Configuration (keys)
 
-Set at least one provider key. Resolution order per key: **environment variable
-first, then the key file.**
+**All keys are optional.** The CLI needs none to run; each module reads only the
+key(s) it uses and rejects just that call with exit code `3` if a required key is
+missing — other modules keep working. Configure only the services you use.
+Resolution per variable: **environment variable first, then the key file.**
 
-- `EXA_API_KEY` — primary provider (https://dashboard.exa.ai)
-- `BRAVE_API_KEY` — fallback provider (https://api-dashboard.search.brave.com)
+- `EXA_API_KEY` — used by `web_search` (preferred), `people_search`, `company_search`,
+  `exa_agent_run` (https://dashboard.exa.ai)
+- `BRAVE_API_KEY` — used by `web_search` as fallback / standalone
+  (https://api-dashboard.search.brave.com)
+
+`web_search` needs either key; the people/company verticals and `exa_agent_run`
+need `EXA_API_KEY`.
 
 Key file (recommended so any agent can call the tool from any directory with no
 `export`): `~/.config/agent-helper/env` (or `$XDG_CONFIG_HOME/agent-helper/env`, or
@@ -257,7 +264,7 @@ EXA_API_KEY=your-exa-key
 BRAVE_API_KEY=your-brave-key
 ```
 
-Exit code `3` means no key was resolvable.
+Exit code `3` from a module means a key it needs was not resolvable.
 
 ---
 
@@ -276,5 +283,10 @@ Exit code `3` means no key was resolvable.
   rendering and keep the stdout=results / stderr=diagnostics discipline. Return
   `clierr.UsageError` / `clierr.ConfigError` for bad-invocation / missing-key
   failures so they map to the usage (2) / config (3) exit codes.
+- **Config is service-agnostic:** a module declares its OWN env-var names and reads
+  them via `config.Load().Get("MY_KEY")` (env first, then key file), then validates —
+  return `clierr.ConfigError` if a required key is empty. Do **not** add per-service
+  fields to `internal/config`; no key is ever globally required, so unrelated modules
+  keep working when a given service is unconfigured.
 - **Constraints:** open-source repo — never hardcode API keys, secrets, or PII;
   keys come only from the environment or the key file.

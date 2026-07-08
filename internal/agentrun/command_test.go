@@ -81,7 +81,7 @@ func TestCommand_HappyPath(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv("EXA_API_KEY", "secret")
-	t.Setenv(config.EnvExaAgentBaseURL, srv.URL)
+	t.Setenv(envExaAgentBaseURL, srv.URL)
 
 	out, _, err := runCmd(t, "find companies")
 	if err != nil {
@@ -106,7 +106,7 @@ func TestCommand_HappyPathJSON(t *testing.T) {
 	defer srv.Close()
 
 	t.Setenv("EXA_API_KEY", "secret")
-	t.Setenv(config.EnvExaAgentBaseURL, srv.URL)
+	t.Setenv(envExaAgentBaseURL, srv.URL)
 
 	out, _, err := runCmd(t, "--json", "q")
 	if err != nil {
