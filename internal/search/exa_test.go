@@ -1,0 +1,113 @@
+package search
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+func TestExaProvider_Success(t *testing.T) {
+	var gotBody exaRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			t.Errorf("method = %s, want POST", r.Method)
+		}
+		if got := r.Header.Get("x-api-key"); got != "secret" {
+			t.Errorf("x-api-key = %q, want secret", got)
+		}
+		if err := json.NewDecoder(r.Body).Decode(&gotBody); err != nil {
+			t.Fatalf("decode request body: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"results":[{"title":"Go Context","url":"https://go.dev/blog/context","highlights":["ctx one","ctx two"]}]}`))
+	}))
+	defer srv.Close()
+
+	p := newExaProvider(srv.Client(), "secret")
+	p.baseURL = srv.URL
+
+	resp, err := p.Search(context.Background(), Query{Terms: "golang context", Count: 5})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	// Request body must nest highlights under contents and carry type=auto.
+	if gotBody.Type != "auto" || gotBody.NumResults != 5 || !gotBody.Contents.Highlights {
+		t.Errorf("request = %+v, want type=auto numResults=5 contents.highlights=true", gotBody)
+	}
+	if gotBody.Query != "golang context" {
+		t.Errorf("query = %q", gotBody.Query)
+	}
+	if len(resp.Results) != 1 {
+		t.Fatalf("results = %d, want 1", len(resp.Results))
+	}
+	if got := resp.Results[0].Snippet; got != "ctx one … ctx two" {
+		t.Errorf("snippet = %q, want joined highlights", got)
+	}
+	if resp.Provider != "exa" {
+		t.Errorf("provider = %q, want exa", resp.Provider)
+	}
+}
+
+func TestExaProvider_StatusMapping(t *testing.T) {
+	cases := []struct {
+		status    int
+		wantQuota bool
+		wantBad   bool
+	}{
+		{http.StatusPaymentRequired, true, false},
+		{http.StatusTooManyRequests, true, false},
+		{http.StatusUnauthorized, true, false},
+		{http.StatusForbidden, true, false},
+		{http.StatusBadRequest, false, true},
+		{http.StatusUnprocessableEntity, false, true},
+	}
+	for _, tc := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+		}))
+		p := newExaProvider(srv.Client(), "secret")
+		p.baseURL = srv.URL
+		_, err := p.Search(context.Background(), Query{Terms: "x", Count: 1})
+		srv.Close()
+
+		var qe *QuotaError
+		var be *badRequestError
+		if tc.wantQuota && !errors.As(err, &qe) {
+			t.Errorf("status %d: want QuotaError, got %v", tc.status, err)
+		}
+		if tc.wantBad && !errors.As(err, &be) {
+			t.Errorf("status %d: want badRequestError, got %v", tc.status, err)
+		}
+	}
+}
+
+func TestExaProvider_MissingKey(t *testing.T) {
+	p := newExaProvider(http.DefaultClient, "")
+	_, err := p.Search(context.Background(), Query{Terms: "x", Count: 1})
+	var qe *QuotaError
+	if !errors.As(err, &qe) || qe.Reason != "missing_api_key" {
+		t.Fatalf("want missing_api_key QuotaError, got %v", err)
+	}
+}
+
+func TestExaProvider_ServerError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+	p := newExaProvider(srv.Client(), "secret")
+	p.baseURL = srv.URL
+	_, err := p.Search(context.Background(), Query{Terms: "x", Count: 1})
+	// 5xx is neither a QuotaError nor a badRequestError, but is fallback-worthy.
+	var qe *QuotaError
+	var be *badRequestError
+	if errors.As(err, &qe) || errors.As(err, &be) {
+		t.Errorf("500 mapped to typed error: %v", err)
+	}
+	if !shouldFallback(err) {
+		t.Errorf("500 should be fallback-worthy: %v", err)
+	}
+}

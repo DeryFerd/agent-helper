@@ -1,0 +1,13 @@
+# Built binary
+/agent-helper
+
+# Local secrets / env (never commit)
+.env
+.env.local
+
+# Build output
+/dist/
+
+# Test / coverage artifacts
+*.out
+coverage.txt

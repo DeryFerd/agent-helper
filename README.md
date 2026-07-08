@@ -1,0 +1,162 @@
+# agent-helper
+
+A small, modular CLI that AI agents (e.g. Claude Code or a Hermes agent) can shell
+out to in order to accomplish tasks. Each capability is a self-contained **module**
+(subcommand); adding a new one is a single line of wiring.
+
+The first module is **`web_search`**.
+
+> **Using this from an agent?** See **[AGENTS.md](AGENTS.md)** for a copy-pasteable
+> tool contract (invocation, output shapes, exit codes), or run `agent-helper <module> --help`.
+
+## Features
+
+- **`web_search`** — web search with a unified result model.
+  - **Exa** ([exa.ai](https://exa.ai)) is the primary provider.
+  - **Brave Search** ([brave.com/search/api](https://brave.com/search/api/)) is the fallback,
+    used automatically when Exa is unavailable (monthly/quota limit, invalid key, or a
+    transient error), or when only `BRAVE_API_KEY` is set.
+- Agent-friendly output: readable text by default, `--json` for structured consumption.
+- Results always go to **stdout**; notices and errors always go to **stderr**, so `--json`
+  stays parseable even when a fallback notice is printed.
+- Stable exit codes for scripting.
+- No secrets or configuration are hardcoded — everything comes from environment variables.
+
+## Install
+
+```bash
+# From a checkout:
+go build -o agent-helper .
+
+# Or install to $GOBIN / $GOPATH/bin:
+go install github.com/bepitulaz/agent-helper@latest
+```
+
+Requires Go 1.26+.
+
+## Configuration
+
+Each setting is resolved from two sources, in order of precedence:
+
+1. **Environment variables** (win if set).
+2. **Key file** — `~/.config/agent-helper/env` (or `$XDG_CONFIG_HOME/agent-helper/env`,
+   or the path in `$AGENT_HELPER_CONFIG`).
+
+The key file lets agents call the CLI from **any directory without exporting anything** —
+set your keys once and forget them.
+
+| Variable | Required? | Description |
+|----------|-----------|-------------|
+| `EXA_API_KEY` | Primary | Exa API key — https://dashboard.exa.ai |
+| `BRAVE_API_KEY` | Fallback | Brave Search API key — https://api-dashboard.search.brave.com |
+| `AGENT_HELPER_TIMEOUT` | Optional | Request timeout as a Go duration (e.g. `15s`). Default `20s`. |
+| `EXA_BASE_URL` | Optional | Override the Exa endpoint (proxy / self-host / testing). |
+| `BRAVE_BASE_URL` | Optional | Override the Brave endpoint. |
+| `AGENT_HELPER_CONFIG` | Optional | Override the key-file path. |
+
+At least one of `EXA_API_KEY` / `BRAVE_API_KEY` must be resolvable.
+
+### Recommended: the key file
+
+```bash
+mkdir -p ~/.config/agent-helper
+cat > ~/.config/agent-helper/env <<'EOF'
+EXA_API_KEY=your-exa-key
+BRAVE_API_KEY=your-brave-key
+EOF
+chmod 600 ~/.config/agent-helper/env
+```
+
+The file is plain `KEY=VALUE` (a leading `export ` and surrounding quotes are tolerated;
+`#` comments and blank lines are ignored). Environment variables still override it.
+
+### Alternative: environment variables
+
+```bash
+export EXA_API_KEY="your-exa-key"
+export BRAVE_API_KEY="your-brave-key"
+```
+
+## Usage
+
+```
+agent-helper web_search [flags] <query...>
+```
+
+The query can be passed unquoted (all positional args are joined) or quoted:
+
+```bash
+agent-helper web_search golang context cancellation
+agent-helper web_search --json -n 5 "rust async runtime"
+agent-helper web_search --provider brave "open source llm"
+```
+
+### Flags
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-n`, `--count` | `10` | Number of results (clamped to 1–25; Brave caps at 20). |
+| `--json` | `false` | Emit JSON instead of text. |
+| `--provider` | `auto` | Provider selection: `auto`, `exa`, or `brave`. |
+| `--timeout` | `0` | Override the request timeout (e.g. `15s`). `0` uses the default. |
+| `--full` | `false` | Return full snippets (bypass the ~300-char cap). |
+
+### Example output
+
+```
+Provider: exa — 2 results for "golang context cancellation"
+
+1. Go Concurrency Patterns: Context
+   https://go.dev/blog/context
+   The context package makes it easy to pass request-scoped values … cancellation signals across API boundaries
+
+2. context package - Go
+   https://pkg.go.dev/context
+   Package context defines the Context type
+```
+
+## Provider fallback
+
+In `auto` mode (the default) the CLI tries **Exa first**, then **Brave**:
+
+| Exa outcome | Behavior |
+|-------------|----------|
+| Success | Return Exa results |
+| `EXA_API_KEY` not set | Skip Exa; Brave becomes primary |
+| Quota / monthly limit (HTTP 402/429), invalid key (401/403) | Fall back to Brave |
+| Transient failure (5xx, network, timeout) | Fall back to Brave |
+| Malformed request (HTTP 400/422) | Return the error (no fallback) |
+
+A one-line `notice: ...` is written to **stderr** whenever a fallback occurs.
+
+## Exit codes
+
+| Code | Meaning |
+|------|---------|
+| `0` | Success (including zero results) |
+| `1` | Runtime failure (network, all providers exhausted, timeout) |
+| `2` | Usage error (bad flags/args, empty query, unknown command) |
+| `3` | Config error (no provider configured, or a forced provider's key missing) |
+| `130` | Canceled via SIGINT |
+
+## Extending: adding a new module
+
+1. Create `internal/<module>/command.go` exposing `func NewCommand() *cobra.Command`.
+2. Register it in `internal/cli/root.go`:
+   ```go
+   root.AddCommand(yourmodule.NewCommand())
+   ```
+
+Keep provider/business logic in the module package and reuse `internal/output` for rendering.
+
+## Development
+
+```bash
+go test ./...     # run the test suite (no network calls)
+go vet ./...
+go build -o agent-helper .
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
