@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/bepitulaz/agent-helper/internal/clierr"
 	"github.com/bepitulaz/agent-helper/internal/search"
 )
 
@@ -24,11 +25,11 @@ func ExitCodeFor(err error) int {
 	if err == nil {
 		return ExitOK
 	}
-	var ue *search.UsageError
+	var ue *clierr.UsageError
 	if errors.As(err, &ue) {
 		return ExitUsage
 	}
-	var ce *search.ConfigError
+	var ce *clierr.ConfigError
 	if errors.As(err, &ce) || errors.Is(err, search.ErrNoProvider) {
 		return ExitConfig
 	}
@@ -55,7 +56,7 @@ func Handle(err error, stderr io.Writer) int {
 	case errors.Is(err, context.Canceled):
 		fmt.Fprintln(stderr, "error: canceled")
 	case errors.Is(err, context.DeadlineExceeded):
-		fmt.Fprintln(stderr, "error: search timed out")
+		fmt.Fprintln(stderr, "error: request timed out")
 	default:
 		fmt.Fprintf(stderr, "error: %s\n", err.Error())
 	}

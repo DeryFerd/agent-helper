@@ -12,12 +12,13 @@ import (
 
 // Environment variables read by the CLI.
 const (
-	EnvExaKey       = "EXA_API_KEY"
-	EnvBraveKey     = "BRAVE_API_KEY"
-	EnvTimeout      = "AGENT_HELPER_TIMEOUT"
-	EnvExaBaseURL   = "EXA_BASE_URL"        // optional: override the Exa endpoint (proxy/self-host/testing)
-	EnvBraveBaseURL = "BRAVE_BASE_URL"      // optional: override the Brave endpoint
-	EnvConfigPath   = "AGENT_HELPER_CONFIG" // optional: override the key-file location
+	EnvExaKey          = "EXA_API_KEY"
+	EnvBraveKey        = "BRAVE_API_KEY"
+	EnvTimeout         = "AGENT_HELPER_TIMEOUT"
+	EnvExaBaseURL      = "EXA_BASE_URL"        // optional: override the Exa /search endpoint (proxy/self-host/testing)
+	EnvExaAgentBaseURL = "EXA_AGENT_BASE_URL"  // optional: override the Exa Agent /agent/runs endpoint
+	EnvBraveBaseURL    = "BRAVE_BASE_URL"      // optional: override the Brave endpoint
+	EnvConfigPath      = "AGENT_HELPER_CONFIG" // optional: override the key-file location
 )
 
 // DefaultTimeout bounds a single web_search invocation (Exa + any fallback).
@@ -25,11 +26,12 @@ const DefaultTimeout = 20 * time.Second
 
 // Config holds resolved settings.
 type Config struct {
-	ExaAPIKey    string
-	BraveAPIKey  string
-	Timeout      time.Duration
-	ExaBaseURL   string // empty = use the default Exa endpoint
-	BraveBaseURL string // empty = use the default Brave endpoint
+	ExaAPIKey       string
+	BraveAPIKey     string
+	Timeout         time.Duration
+	ExaBaseURL      string // empty = use the default Exa /search endpoint
+	ExaAgentBaseURL string // empty = use the default Exa /agent/runs endpoint
+	BraveBaseURL    string // empty = use the default Brave endpoint
 }
 
 // Load resolves configuration. For each setting the real environment takes
@@ -44,11 +46,12 @@ func Load() Config {
 		return file[key]
 	}
 	return Config{
-		ExaAPIKey:    get(EnvExaKey),
-		BraveAPIKey:  get(EnvBraveKey),
-		Timeout:      parseDuration(get(EnvTimeout), DefaultTimeout),
-		ExaBaseURL:   get(EnvExaBaseURL),
-		BraveBaseURL: get(EnvBraveBaseURL),
+		ExaAPIKey:       get(EnvExaKey),
+		BraveAPIKey:     get(EnvBraveKey),
+		Timeout:         parseDuration(get(EnvTimeout), DefaultTimeout),
+		ExaBaseURL:      get(EnvExaBaseURL),
+		ExaAgentBaseURL: get(EnvExaAgentBaseURL),
+		BraveBaseURL:    get(EnvBraveBaseURL),
 	}
 }
 

@@ -151,6 +151,95 @@ agent-helper company_search --json "fintech companies in Switzerland"
 
 ---
 
+## Module: `exa_agent_run`
+
+Run an **Exa Agent** (the asynchronous `POST /agent/runs` API) with **Connect**
+data sources such as **Fiber.ai**. Use it for deeper, structured research —
+especially **B2B lead generation and enrichment** — where a single web search is
+not enough. The agent plans, searches, and returns JSON matching your schema.
+
+> **This is premium and slower than `web_search`.** A run is *created* and then
+> *polled* to completion (seconds to minutes), and **each run costs money**
+> (agent compute + search + any Connect provider charge). It is **Exa-only —
+> there is no Brave fallback.**
+
+### Tool contract
+
+- **Command:** `agent-helper exa_agent_run [flags] <query words...>`
+- **Query:** every positional argument joined with spaces (quoting optional). Put
+  every constraint in the query itself (industry, stage, location, signal).
+- **When to use:** the user wants lead lists / enrichment / structured research
+  backed by Connect data providers — not a quick lookup (use `web_search` for that).
+- **Provider:** Exa only. Requires `EXA_API_KEY`. No fallback.
+
+### Flags
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--json` | off | Emit the full run object as JSON (id, status, output, usage, `costDollars`). Use for parsing. |
+| `--source <name>` | `fiber` | Connect data source; repeatable (`--source fiber --source similarweb`). Known: `fiber`, `similarweb`, `baselayer`, `affiliate`, `particle`, `financial-datasets`, `jinko`. |
+| `--effort <level>` | server's | Cost/effort preset: `minimal\|low\|medium\|high\|xhigh\|auto`. |
+| `--schema <json\|@file>` | `{"type":"object"}` | Output JSON Schema — inline JSON or `@path/to/file`. Constrains the structured result. |
+| `--timeout <dur>` | `3m` | Overall deadline spanning create + polling, e.g. `5m`. |
+
+### Output
+
+Results go to **stdout**; notices/errors to **stderr** (so `--json` stays clean).
+
+**Text (default):** a header, the run cost, then the structured JSON output (or
+the run's text when no schema was requested):
+
+```
+Run agent_run_… — completed
+Cost: $0.0342
+
+{
+  "companies": [ { "name": "Acme AI", "role": "Founding Designer", "url": "…" } ]
+}
+```
+
+**JSON (`--json`):** the full run object —
+
+```json
+{
+  "id": "agent_run_…",
+  "status": "completed",
+  "output": { "text": "", "structured": { }, "grounding": … },
+  "usage": { "searches": 7, "agentComputeUnits": 3.2 },
+  "costDollars": { "total": 0.0342, "agentCompute": 0.02, "search": 0.0142 }
+}
+```
+
+- The structured result is under `output.structured` (validated against `--schema`).
+- Every run reports its dollar cost under `costDollars` (also printed in text mode).
+
+### Exit codes
+
+Same contract as the other modules:
+
+| Code | Meaning | What to do |
+|------|---------|-----------|
+| `0` | Success (completed run) | Read stdout. |
+| `1` | Runtime failure (network, run failed/cancelled, timeout, bad key) | Retry or report; check stderr. |
+| `2` | Usage error (empty query, bad flag, invalid `--schema`/`--effort`) | Fix the command. |
+| `3` | Config error (`EXA_API_KEY` not set) | Set the key — see Configuration. |
+| `130` | Canceled (SIGINT) | The call was interrupted. |
+
+### Examples
+
+```bash
+# B2B lead-gen via Fiber (text)
+agent-helper exa_agent_run Find AI infrastructure companies hiring founding designers
+
+# Parseable, with a data source and effort level
+agent-helper exa_agent_run --json --source fiber --effort high "seed-stage fintech in the EU"
+
+# Constrain the columns with your own schema
+agent-helper exa_agent_run --schema @leads-schema.json "vector DB vendors with open design roles"
+```
+
+---
+
 ## Configuration (keys)
 
 Set at least one provider key. Resolution order per key: **environment variable
@@ -175,13 +264,17 @@ Exit code `3` means no key was resolvable.
 ## For agents working ON this repository
 
 - **Language/layout:** Go (1.26+). Entry point `main.go`; code under `internal/`
-  (`cli`, `config`, `httpx`, `output`, `search`). Cobra for commands.
+  (`agentrun`, `cli`, `clierr`, `config`, `httpx`, `output`, `search`). Cobra for
+  commands. Module packages own their provider/business logic; `clierr` holds the
+  error types whose Go type drives the process exit code.
 - **Build:** `go build -o agent-helper .` · **Install:** `go install .`
 - **Test:** `go test ./...` (no network — providers are tested against `httptest`;
   the orchestrator against stubs). **Vet/format:** `go vet ./...`, `gofmt -w .`
 - **Add a module:** create `internal/<module>/command.go` exposing
   `func NewCommand() *cobra.Command`, then register it in `internal/cli/root.go`
   with `root.AddCommand(<module>.NewCommand())`. Reuse `internal/output` for
-  rendering and keep the stdout=results / stderr=diagnostics discipline.
+  rendering and keep the stdout=results / stderr=diagnostics discipline. Return
+  `clierr.UsageError` / `clierr.ConfigError` for bad-invocation / missing-key
+  failures so they map to the usage (2) / config (3) exit codes.
 - **Constraints:** open-source repo — never hardcode API keys, secrets, or PII;
   keys come only from the environment or the key file.

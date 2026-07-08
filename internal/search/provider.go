@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
+	"github.com/bepitulaz/agent-helper/internal/clierr"
 )
 
 // Query is the normalized input handed to a provider.
@@ -52,17 +54,13 @@ func (e *badRequestError) Error() string {
 // ErrNoProvider is returned when no usable provider is configured.
 var ErrNoProvider = errors.New("no search provider configured; set EXA_API_KEY and/or BRAVE_API_KEY")
 
-// ConfigError is a user-fixable misconfiguration (maps to the config exit code).
-type ConfigError struct{ Msg string }
-
-func (e *ConfigError) Error() string { return e.Msg }
-
-// UsageError signals bad invocation (missing query, bad flag). Maps to the usage
-// exit code. It lives here because the search module is the only command today;
-// promote to a shared package when more modules are added.
-type UsageError struct{ Msg string }
-
-func (e *UsageError) Error() string { return e.Msg }
+// ConfigError and UsageError are defined in internal/clierr so that other modules
+// and the exit-code mapper share the exact same types. These aliases keep the
+// search package's existing references (and tests) working unchanged.
+type (
+	ConfigError = clierr.ConfigError
+	UsageError  = clierr.UsageError
+)
 
 // shouldFallback reports whether an error from one provider warrants trying the
 // next. Quota/limit/auth conditions and transient failures fall back; genuine

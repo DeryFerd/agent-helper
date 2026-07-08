@@ -1,0 +1,287 @@
+// Package agentrun drives Exa's asynchronous Agent API (POST /agent/runs, then
+// poll GET /agent/runs/{id}). Unlike the synchronous /search endpoint used by the
+// search module, a run is created, then polled until it reaches a terminal state.
+// This is the premium "Connect" path (data sources such as Fiber.ai) — Exa-only,
+// with no fallback.
+package agentrun
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/bepitulaz/agent-helper/internal/clierr"
+)
+
+// DefaultEndpoint is the Exa Agent API runs collection. The poll URL for a run is
+// this endpoint + "/" + run id.
+const DefaultEndpoint = "https://api.exa.ai/agent/runs"
+
+const (
+	maxResponseBytes    = 10 << 20 // 10 MiB — guard against huge/hostile payloads
+	defaultPollInterval = 2 * time.Second
+	// maxTransientPolls bounds consecutive transient poll failures before we give
+	// up, independent of the overall deadline.
+	maxTransientPolls = 5
+)
+
+// Terminal run states. Anything else ("queued", "running", …) means keep polling.
+const (
+	statusCompleted = "completed"
+	statusFailed    = "failed"
+	statusCancelled = "cancelled"
+)
+
+// Notice is a sink for human-facing diagnostics (wired to stderr by the command)
+// so progress notes never contaminate results on stdout.
+type Notice func(format string, args ...any)
+
+// Client calls the Exa Agent API.
+type Client struct {
+	httpClient *http.Client
+	apiKey     string
+	endpoint   string // POST target; the poll URL is endpoint + "/" + id
+	pollEvery  time.Duration
+	notice     Notice
+}
+
+// Options configures a Client.
+type Options struct {
+	APIKey    string
+	Client    *http.Client
+	Endpoint  string        // empty = DefaultEndpoint
+	PollEvery time.Duration // <=0 = defaultPollInterval
+	Notice    Notice
+}
+
+// NewClient builds a Client. It does not validate the key here; Run reports a
+// ConfigError when the key is missing so the exit code is correct.
+func NewClient(opts Options) *Client {
+	c := &Client{
+		httpClient: opts.Client,
+		apiKey:     opts.APIKey,
+		endpoint:   opts.Endpoint,
+		pollEvery:  opts.PollEvery,
+		notice:     opts.Notice,
+	}
+	if c.httpClient == nil {
+		c.httpClient = http.DefaultClient
+	}
+	if c.endpoint == "" {
+		c.endpoint = DefaultEndpoint
+	}
+	// Normalize away any trailing slash so the poll URL (endpoint + "/" + id) is
+	// well-formed even when an EXA_AGENT_BASE_URL override ends in "/".
+	c.endpoint = strings.TrimRight(c.endpoint, "/")
+	if c.pollEvery <= 0 {
+		c.pollEvery = defaultPollInterval
+	}
+	if c.notice == nil {
+		c.notice = func(string, ...any) {}
+	}
+	return c
+}
+
+// Request is the normalized input for a run.
+type Request struct {
+	Query        string
+	OutputSchema json.RawMessage // nil = omit (server default)
+	DataSources  []string        // Connect providers, e.g. ["fiber"]; empty = omit
+	Effort       string          // "" = omit
+}
+
+// runRequest is the JSON body POSTed to /agent/runs.
+type runRequest struct {
+	Query        string          `json:"query"`
+	OutputSchema json.RawMessage `json:"outputSchema,omitempty"`
+	DataSources  []dataSource    `json:"dataSources,omitempty"`
+	Effort       string          `json:"effort,omitempty"`
+}
+
+type dataSource struct {
+	Provider string `json:"provider"`
+}
+
+// Run is the AgentRun object returned by create and poll. Only the fields we act
+// on or surface are modeled; unknown fields are ignored on decode.
+type Run struct {
+	ID          string          `json:"id"`
+	Object      string          `json:"object,omitempty"`
+	Status      string          `json:"status"`
+	StopReason  string          `json:"stopReason,omitempty"`
+	CreatedAt   string          `json:"createdAt,omitempty"`
+	CompletedAt string          `json:"completedAt,omitempty"`
+	Output      RunOutput       `json:"output"`
+	Usage       RunUsage        `json:"usage"`
+	CostDollars RunCost         `json:"costDollars"`
+	Error       json.RawMessage `json:"error,omitempty"` // present on some failures
+}
+
+// RunOutput carries the model's answer: free text, the schema-validated JSON
+// (nil when no outputSchema was sent), and grounding/citations (kept raw since we
+// only pass it through in --json).
+type RunOutput struct {
+	Text       string          `json:"text"`
+	Structured json.RawMessage `json:"structured"`
+	Grounding  json.RawMessage `json:"grounding,omitempty"`
+}
+
+type RunUsage struct {
+	AgentComputeUnits float64 `json:"agentComputeUnits"`
+	Searches          int     `json:"searches"`
+	Emails            int     `json:"emails"`
+	PhoneNumbers      int     `json:"phoneNumbers"`
+}
+
+type RunCost struct {
+	Total        float64 `json:"total"`
+	AgentCompute float64 `json:"agentCompute"`
+	Search       float64 `json:"search"`
+	Emails       float64 `json:"emails"`
+	PhoneNumbers float64 `json:"phoneNumbers"`
+}
+
+func (r *Run) isTerminal() bool {
+	switch r.Status {
+	case statusCompleted, statusFailed, statusCancelled:
+		return true
+	default:
+		return false
+	}
+}
+
+// Run creates a run and polls until it reaches a terminal state, the context
+// deadline fires, or too many consecutive transient poll errors occur. It returns
+// the completed Run, or an error (ConfigError for a missing key; a plain runtime
+// error otherwise). A run that ends "failed"/"cancelled" is returned as an error.
+func (c *Client) Run(ctx context.Context, req Request) (*Run, error) {
+	if c.apiKey == "" {
+		return nil, &clierr.ConfigError{Msg: "EXA_API_KEY is not set (required for exa_agent_run)"}
+	}
+
+	run, err := c.createRun(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+
+	transient := 0
+	for {
+		if run.isTerminal() {
+			return finish(run)
+		}
+		if err := sleep(ctx, c.pollEvery); err != nil {
+			return nil, err // context canceled or deadline exceeded
+		}
+
+		next, err := c.getRun(ctx, run.ID)
+		if err != nil {
+			// Cancellation/deadline are fatal (surface the bare context error);
+			// a bad request is fatal; genuinely transient errors are retried until
+			// maxTransientPolls or the deadline.
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if !isTransient(err) {
+				return nil, err
+			}
+			transient++
+			if transient >= maxTransientPolls {
+				return nil, fmt.Errorf("exa agent: polling run %s failed after %d transient errors: %w", run.ID, transient, err)
+			}
+			c.notice("notice: transient error polling run %s (%v); retrying\n", run.ID, err)
+			continue
+		}
+		transient = 0
+		run = next
+	}
+}
+
+// finish converts a terminal run into a result or an error.
+func finish(run *Run) (*Run, error) {
+	switch run.Status {
+	case statusCompleted:
+		return run, nil
+	default: // failed | cancelled
+		reason := strings.TrimSpace(run.StopReason)
+		if reason == "" {
+			// run.Error is raw JSON: ignore absent/"null"/"{}" so we never surface
+			// a literal "null" as the failure reason.
+			if e := strings.TrimSpace(string(run.Error)); e != "" && e != "null" && e != "{}" {
+				reason = e
+			}
+		}
+		if reason != "" {
+			return nil, fmt.Errorf("exa agent: run %s %s: %s", run.ID, run.Status, reason)
+		}
+		return nil, fmt.Errorf("exa agent: run %s %s", run.ID, run.Status)
+	}
+}
+
+func (c *Client) createRun(ctx context.Context, req Request) (*Run, error) {
+	body := runRequest{
+		Query:        req.Query,
+		OutputSchema: req.OutputSchema,
+		Effort:       req.Effort,
+	}
+	for _, p := range req.DataSources {
+		body.DataSources = append(body.DataSources, dataSource{Provider: p})
+	}
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("exa agent: encoding request: %w", err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return nil, fmt.Errorf("exa agent: building request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	return c.do(httpReq, "creating run")
+}
+
+func (c *Client) getRun(ctx context.Context, id string) (*Run, error) {
+	// id comes from Exa's own response, but PathEscape it defensively so any
+	// URL-significant character keeps the poll path well-formed.
+	pollURL := c.endpoint + "/" + url.PathEscape(id)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodGet, pollURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("exa agent: building poll request: %w", err)
+	}
+	c.setHeaders(httpReq)
+	return c.do(httpReq, "polling run")
+}
+
+func (c *Client) setHeaders(req *http.Request) {
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("x-api-key", c.apiKey)
+}
+
+// do executes the request, maps non-2xx to an error, and decodes the Run.
+func (c *Client) do(req *http.Request, action string) (*Run, error) {
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		// A network-level failure is transient — worth retrying while polling.
+		// (Context cancellation also surfaces here; the poll loop checks ctx.Err
+		// first, and errors.Is still unwraps to the context error for the create
+		// path via the transientError's Unwrap.)
+		return nil, &transientError{err: fmt.Errorf("exa agent: %s: %w", action, err)}
+	}
+	defer drainClose(resp.Body)
+
+	if err := statusError(action, resp); err != nil {
+		return nil, err
+	}
+
+	var run Run
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&run); err != nil {
+		return nil, fmt.Errorf("exa agent: decoding %s response: %w", action, err)
+	}
+	return &run, nil
+}

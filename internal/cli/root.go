@@ -5,6 +5,7 @@ package cli
 import (
 	"github.com/spf13/cobra"
 
+	"github.com/bepitulaz/agent-helper/internal/agentrun"
 	"github.com/bepitulaz/agent-helper/internal/search"
 )
 
@@ -31,6 +32,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(search.NewCommand())        // web_search
 	root.AddCommand(search.NewPeopleCommand())  // people_search (Exa people vertical)
 	root.AddCommand(search.NewCompanyCommand()) // company_search (Exa company vertical)
+	root.AddCommand(agentrun.NewCommand())      // exa_agent_run (Exa Agent + Connect)
 
 	return root
 }

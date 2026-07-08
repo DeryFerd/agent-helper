@@ -20,6 +20,11 @@ The first module is **`web_search`**.
   companies (`category=people` / `category=company`). Results carry structured details:
   role/company/location for people; founding year/HQ/size/description for companies.
   (Exa-only; if Exa is unavailable they fall back to a general Brave web search.)
+- **`exa_agent_run`** — run an **Exa Agent** (the asynchronous `/agent/runs` API) with
+  **Connect** data sources such as **Fiber.ai**, for deeper structured research and
+  **B2B lead generation/enrichment**. A run is created, then polled to completion, and
+  returns JSON matching your schema. Premium and slower than `web_search`; each run has a
+  dollar cost (reported as `costDollars`). **Exa-only — no fallback.**
 - Agent-friendly output: readable text by default, `--json` for structured consumption.
 - Results always go to **stdout**; notices and errors always go to **stderr**, so `--json`
   stays parseable even when a fallback notice is printed.
@@ -53,12 +58,14 @@ set your keys once and forget them.
 |----------|-----------|-------------|
 | `EXA_API_KEY` | Primary | Exa API key — https://dashboard.exa.ai |
 | `BRAVE_API_KEY` | Fallback | Brave Search API key — https://api-dashboard.search.brave.com |
-| `AGENT_HELPER_TIMEOUT` | Optional | Request timeout as a Go duration (e.g. `15s`). Default `20s`. |
-| `EXA_BASE_URL` | Optional | Override the Exa endpoint (proxy / self-host / testing). |
+| `AGENT_HELPER_TIMEOUT` | Optional | `web_search` request timeout as a Go duration (e.g. `15s`). Default `20s`. |
+| `EXA_BASE_URL` | Optional | Override the Exa `/search` endpoint (proxy / self-host / testing). |
+| `EXA_AGENT_BASE_URL` | Optional | Override the Exa Agent `/agent/runs` endpoint (used by `exa_agent_run`). |
 | `BRAVE_BASE_URL` | Optional | Override the Brave endpoint. |
 | `AGENT_HELPER_CONFIG` | Optional | Override the key-file path. |
 
-At least one of `EXA_API_KEY` / `BRAVE_API_KEY` must be resolvable.
+At least one of `EXA_API_KEY` / `BRAVE_API_KEY` must be resolvable (`exa_agent_run`
+specifically requires `EXA_API_KEY`).
 
 ### Recommended: the key file
 
@@ -97,6 +104,10 @@ agent-helper web_search --provider brave "open source llm"
 # Exa verticals — search explicitly for people or companies:
 agent-helper people_search co-founders of Vercel
 agent-helper company_search --json "vector database startups"
+
+# Exa Agent + Connect (Fiber.ai) — B2B lead generation (async run, premium):
+agent-helper exa_agent_run Find AI infrastructure companies hiring founding designers
+agent-helper exa_agent_run --json --source fiber --effort high "seed-stage fintech in the EU"
 ```
 
 ### Flags
@@ -136,6 +147,10 @@ In `auto` mode (the default) the CLI tries **Exa first**, then **Brave**:
 | Malformed request (HTTP 400/422) | Return the error (no fallback) |
 
 A one-line `notice: ...` is written to **stderr** whenever a fallback occurs.
+
+`people_search` / `company_search` fall back to a general Brave web search when Exa
+is unavailable. **`exa_agent_run` does not fall back** — it is Exa-only and requires
+`EXA_API_KEY`.
 
 ## Exit codes
 
