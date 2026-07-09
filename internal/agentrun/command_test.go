@@ -166,3 +166,59 @@ func TestCleanSources(t *testing.T) {
 		t.Error("all-blank sources should clean to nil")
 	}
 }
+
+// TestResolveSchema_RejectsOversizedFile is the regression test for the
+// --schema @file size cap: a path that resolves to a file larger than
+// maxSchemaFileBytes (1 MiB) must be rejected with a usage error before
+// the contents are loaded into memory, so a mistyped path can't allocate
+// gigabytes or ship a local file to the upstream provider.
+func TestResolveSchema_RejectsOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "huge.json")
+	// One byte over the cap, with content that would otherwise be valid
+	// JSON so the size check is the only thing that can reject it.
+	body := make([]byte, maxSchemaFileBytes+1)
+	for i := range body {
+		body[i] = ' '
+	}
+	body[0] = '{'
+	body[len(body)-1] = '}'
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := resolveSchema("@" + path)
+	if err == nil {
+		t.Fatalf("resolveSchema accepted %d-byte file; want usage error", len(body))
+	}
+	var ue *clierr.UsageError
+	if !errors.As(err, &ue) {
+		t.Errorf("error = %v (%T); want UsageError", err, err)
+	}
+	if !strings.Contains(err.Error(), "exceeds limit") {
+		t.Errorf("error %q should mention size limit", err)
+	}
+}
+
+// TestResolveSchema_AcceptsFileAtCapBoundary is the positive boundary test:
+// a file of exactly maxSchemaFileBytes must still be accepted (the cap is
+// inclusive, not strict-greater).
+func TestResolveSchema_AcceptsFileAtCapBoundary(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "schema.json")
+	body := make([]byte, maxSchemaFileBytes)
+	for i := range body {
+		body[i] = ' '
+	}
+	body[0] = '{'
+	body[len(body)-1] = '}'
+	if err := os.WriteFile(path, body, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := resolveSchema("@" + path)
+	if err != nil {
+		t.Fatalf("resolveSchema rejected %d-byte file at the boundary: %v", maxSchemaFileBytes, err)
+	}
+	if len(got) != maxSchemaFileBytes {
+		t.Errorf("decoded schema length = %d, want %d", len(got), maxSchemaFileBytes)
+	}
+}

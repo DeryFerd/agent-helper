@@ -109,9 +109,16 @@ func NewCommand() *cobra.Command {
 	return cmd
 }
 
+// maxSchemaFileBytes caps the size of a --schema @file payload. A 1 MiB
+// JSON Schema is well past any realistic schema (real schemas are < 100 KB);
+// anything larger is almost certainly a mistake or an attempt to ship a
+// local file's contents to the upstream provider.
+const maxSchemaFileBytes = 1 << 20 // 1 MiB
+
 // resolveSchema turns the --schema flag into an outputSchema payload: the default
 // object schema when empty, the file contents for "@path", otherwise the value as
-// inline JSON. It validates that the result is well-formed JSON.
+// inline JSON. It validates that the result is well-formed JSON and that any
+// "@file" payload is within the size cap.
 func resolveSchema(flag string) (json.RawMessage, error) {
 	flag = strings.TrimSpace(flag)
 	if flag == "" {
@@ -124,9 +131,32 @@ func resolveSchema(flag string) (json.RawMessage, error) {
 		if path == "" {
 			return nil, &clierr.UsageError{Msg: "--schema: no file path after '@'"}
 		}
+		// Stat first so we reject oversize files without allocating a
+		// multi-gigabyte buffer. os.ReadFile below would still respect the
+		// limit, but the early check gives a clear error and a tighter bound
+		// on peak memory.
+		if fi, err := os.Stat(path); err == nil && fi.Size() > maxSchemaFileBytes {
+			return nil, &clierr.UsageError{Msg: fmt.Sprintf(
+				"--schema: file %q is %d bytes, exceeds limit of %d bytes",
+				path, fi.Size(), maxSchemaFileBytes,
+			)}
+		} else if err != nil && !os.IsNotExist(err) {
+			// Stat failed for a reason other than "file doesn't exist" (which
+			// os.ReadFile will report more clearly below). Surface it as a
+			// usage error rather than silently falling through.
+			return nil, &clierr.UsageError{Msg: fmt.Sprintf("--schema: cannot stat file %q: %v", path, err)}
+		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return nil, &clierr.UsageError{Msg: fmt.Sprintf("--schema: cannot read file %q: %v", path, err)}
+		}
+		// Race-window defense: a file that grew between Stat and ReadFile
+		// would slip past the early check. Reject it here too.
+		if len(data) > maxSchemaFileBytes {
+			return nil, &clierr.UsageError{Msg: fmt.Sprintf(
+				"--schema: file %q is %d bytes, exceeds limit of %d bytes",
+				path, len(data), maxSchemaFileBytes,
+			)}
 		}
 		raw = data
 	}
