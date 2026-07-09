@@ -9,8 +9,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -293,10 +293,16 @@ func (c *Client) do(req *http.Request, action string) (*Run, error) {
 	}
 
 	var run Run
-	if err := json.NewDecoder(io.LimitReader(resp.Body, httpx.MaxResponseBytes)).Decode(&run); err != nil {
+	if err := httpx.DecodeJSON(resp.Body, &run); err != nil {
 		// A truncated/garbled body (mid-stream connection drop) is transient, like a
 		// pre-body network error — worth retrying rather than aborting a paid run.
-		return nil, &transientError{err: fmt.Errorf("exa agent: decoding %s response: %w", action, err)}
+		// A MaxDecodedBytesError, by contrast, means the upstream is hostile or
+		// broken in a way more requests will not fix — surface it bare.
+		var max *httpx.MaxDecodedBytesError
+		if !errors.As(err, &max) {
+			return nil, &transientError{err: fmt.Errorf("exa agent: decoding %s response: %w", action, err)}
+		}
+		return nil, fmt.Errorf("exa agent: decoding %s response: %w", action, err)
 	}
 	return &run, nil
 }

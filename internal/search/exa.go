@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -136,7 +135,7 @@ func (p *exaProvider) Search(ctx context.Context, q Query) (*Response, error) {
 	}
 
 	var out exaResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, httpx.MaxResponseBytes)).Decode(&out); err != nil {
+	if err := httpx.DecodeJSON(resp.Body, &out); err != nil {
 		return nil, fmt.Errorf("exa: decoding response: %w", err)
 	}
 

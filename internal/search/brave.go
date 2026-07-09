@@ -2,10 +2,8 @@ package search
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"html"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -88,7 +86,7 @@ func (p *braveProvider) Search(ctx context.Context, q Query) (*Response, error) 
 	}
 
 	var out braveResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, httpx.MaxResponseBytes)).Decode(&out); err != nil {
+	if err := httpx.DecodeJSON(resp.Body, &out); err != nil {
 		return nil, fmt.Errorf("brave: decoding response: %w", err)
 	}
 
