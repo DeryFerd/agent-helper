@@ -18,11 +18,13 @@ import (
 )
 
 // Open-Meteo hosts and endpoint configuration owned by this module. Both hosts
-// are open (no key). WEATHER_BASE_URL overrides the forecast host (testing only).
+// are open (no key). WEATHER_BASE_URL / WEATHER_GEOCODE_URL override the forecast
+// and geocoding hosts respectively (testing only).
 const (
 	defaultForecastURL = "https://api.open-meteo.com"
 	defaultGeocodeURL  = "https://geocoding-api.open-meteo.com"
-	envForecastBaseURL = "WEATHER_BASE_URL" // optional: override the forecast host
+	envForecastBaseURL = "WEATHER_BASE_URL"    // optional: override the forecast host
+	envGeocodeBaseURL  = "WEATHER_GEOCODE_URL" // optional: override the geocoding host
 
 	pathForecast = "/v1/forecast"
 	pathGeocode  = "/v1/search"

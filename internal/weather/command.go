@@ -224,6 +224,7 @@ func buildClient(cmd *cobra.Command, timeout time.Duration) (*Client, context.Co
 	}
 	client := NewClient(Options{
 		ForecastURL: cfg.Get(envForecastBaseURL),
+		GeocodeURL:  cfg.Get(envGeocodeBaseURL),
 		Client:      httpx.New(),
 	})
 	ctx, cancel := context.WithTimeout(cmd.Context(), effTimeout)

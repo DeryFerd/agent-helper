@@ -66,6 +66,7 @@ other module keeps working. Configure only the services whose modules you actual
 | `BRAVE_BASE_URL` | `web_search` | Override the Brave endpoint. |
 | `TALLINN_TRANSPORT_BASE_URL` | `tallinn_transport` | Override the Tallinn transport host (testing only). |
 | `WEATHER_BASE_URL` | `weather` | Override the Open-Meteo forecast host (testing only). |
+| `WEATHER_GEOCODE_URL` | `weather` | Override the Open-Meteo geocoding host (testing only). |
 | `AGENT_HELPER_CONFIG` | all | Override the key-file path. |
 
 \* `web_search` needs **either** `EXA_API_KEY` **or** `BRAVE_API_KEY` (Exa preferred, Brave

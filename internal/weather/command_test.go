@@ -1,6 +1,7 @@
 package weather
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -68,6 +69,25 @@ func TestLocationArgs(t *testing.T) {
 					name, hasCoords, c.wantName, c.wantCoord)
 			}
 		})
+	}
+}
+
+func TestBuildClientUsesEnvOverrides(t *testing.T) {
+	// Both hosts are overridable and symmetric: WEATHER_BASE_URL for the forecast
+	// host, WEATHER_GEOCODE_URL for the geocoding host.
+	t.Setenv("WEATHER_BASE_URL", "https://forecast.example")
+	t.Setenv("WEATHER_GEOCODE_URL", "https://geocode.example")
+
+	cmd := &cobra.Command{Use: "current"}
+	cmd.SetContext(context.Background())
+	client, _, cancel := buildClient(cmd, 0)
+	defer cancel()
+
+	if client.forecastURL != "https://forecast.example" {
+		t.Errorf("forecastURL = %q, want the WEATHER_BASE_URL override", client.forecastURL)
+	}
+	if client.geocodeURL != "https://geocode.example" {
+		t.Errorf("geocodeURL = %q, want the WEATHER_GEOCODE_URL override", client.geocodeURL)
 	}
 }
 

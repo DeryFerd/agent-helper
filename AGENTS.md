@@ -660,8 +660,9 @@ fi
 - **Output:** `{"location":{"name":"Tallinn","country":"Estonia",…,"latitude":59.43696,"longitude":24.75353},"time":"2026-07-09T22:15","is_day":true,"weather_code":0,"condition":"Clear sky","temperature":18.0,"relative_humidity":82,"wind_speed":8.6,"units":{"temperature":"°C","wind_speed":"km/h","precipitation":"mm"}}`
 - **Verify before trusting:** the place name is geocoded to its **first** match — confirm `location.name`/`country` (and `latitude`/`longitude`) are the place you meant; the resolved location is also echoed to stderr. A `{"query":"…","found":false}` result (exit 0) means the name matched nothing, not a failure — retry with a more specific name or use `--lat`/`--lon`. Read numbers using the `units` object (they change with `--units`).
 
-> **Base URL override (testing only):** set `WEATHER_BASE_URL` to point the forecast
-> requests at a different host. Leave it unset for normal use.
+> **Base URL override (testing only):** set `WEATHER_BASE_URL` and/or
+> `WEATHER_GEOCODE_URL` to point the forecast and geocoding requests at a different
+> host. Leave them unset for normal use.
 
 ---
 
