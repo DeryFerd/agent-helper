@@ -14,7 +14,7 @@ func TestConditionText(t *testing.T) {
 		{75, "Heavy snowfall"},
 		{95, "Thunderstorm"},
 		{99, "Thunderstorm with heavy hail"},
-		{4242, "Unknown"}, // codes outside the table fall back
+		{4242, "Unknown (code 4242)"}, // codes outside the table keep the code
 	}
 	for _, c := range cases {
 		if got := conditionText(c.code); got != c.want {

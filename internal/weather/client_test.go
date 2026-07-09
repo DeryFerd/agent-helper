@@ -187,6 +187,24 @@ func TestResolveLocationCoordsSkipsGeocoding(t *testing.T) {
 	}
 }
 
+func TestGetNon2xxIsError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "upstream boom", http.StatusInternalServerError)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{ForecastURL: srv.URL, GeocodeURL: srv.URL})
+
+	if _, err := c.Geocode(testCtx(t), "anywhere"); err == nil {
+		t.Error("Geocode against HTTP 500: expected error, got nil")
+	}
+	if _, err := c.Current(testCtx(t), Location{Lat: 1, Lon: 2}, Metric); err == nil {
+		t.Error("Current against HTTP 500: expected error, got nil")
+	}
+	if _, err := c.Forecast(testCtx(t), Location{Lat: 1, Lon: 2}, 3, Metric); err == nil {
+		t.Error("Forecast against HTTP 500: expected error, got nil")
+	}
+}
+
 func TestResolveLocationByName(t *testing.T) {
 	ts := newServer(t)
 	c := ts.client()

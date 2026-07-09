@@ -1,5 +1,7 @@
 package weather
 
+import "fmt"
+
 // wmoConditions maps WMO weather interpretation codes (the "weather_code" field
 // Open-Meteo returns) to a short human description.
 // Reference: https://open-meteo.com/en/docs (WMO Weather interpretation codes).
@@ -35,10 +37,11 @@ var wmoConditions = map[int]string{
 }
 
 // conditionText returns a human description for a WMO weather code, falling back to
-// "Unknown (code N)" for codes not in the table.
+// "Unknown (code N)" for codes not in the table so an agent can still see which code
+// fired (Open-Meteo occasionally adds new codes).
 func conditionText(code int) string {
 	if s, ok := wmoConditions[code]; ok {
 		return s
 	}
-	return "Unknown"
+	return fmt.Sprintf("Unknown (code %d)", code)
 }

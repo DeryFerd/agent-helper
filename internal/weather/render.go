@@ -47,10 +47,10 @@ func RenderForecast(w io.Writer, view *ForecastView, asJSON bool) error {
 	fmt.Fprintf(&b, "%d-day forecast — %s\n", len(view.Days), locationLabel(view.Location))
 	fmt.Fprintf(&b, "Coordinates: %s\n\n", coordLabel(view.Location))
 
-	temp := unitOr(view.Units.Temperature, "°")
+	temp := view.Units.Temperature
 	for _, d := range view.Days {
-		fmt.Fprintf(&b, "  %s  %-22s %5.1f–%.1f %s   precip %s   wind ≤ %s\n",
-			d.Date, d.Condition, d.TempMin, d.TempMax, temp,
+		fmt.Fprintf(&b, "  %s  %-22s %-15s precip %s   wind ≤ %s\n",
+			d.Date, d.Condition, tempRange(d.TempMin, d.TempMax, temp),
 			valueUnit(d.Precipitation, view.Units.Precipitation),
 			valueUnit(d.WindMax, view.Units.WindSpeed))
 	}
@@ -90,11 +90,13 @@ func valueUnit(v float64, unit string) string {
 	return fmt.Sprintf("%.1f %s", v, unit)
 }
 
-func unitOr(unit, def string) string {
+// tempRange formats a min–max temperature pair with its unit, e.g. "12.6–23.8 °C".
+// A missing unit (Open-Meteo always populates it) prints just the numbers.
+func tempRange(min, max float64, unit string) string {
 	if unit == "" {
-		return def
+		return fmt.Sprintf("%.1f–%.1f", min, max)
 	}
-	return unit
+	return fmt.Sprintf("%.1f–%.1f %s", min, max, unit)
 }
 
 func dayNight(isDay bool) string {

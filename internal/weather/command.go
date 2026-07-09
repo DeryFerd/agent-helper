@@ -16,6 +16,17 @@ import (
 // maxForecastDays bounds --days to what Open-Meteo's forecast endpoint supports.
 const maxForecastDays = 16
 
+// clampDays constrains a requested forecast horizon to the supported 1..16 range.
+func clampDays(days int) int {
+	if days < 1 {
+		return 1
+	}
+	if days > maxForecastDays {
+		return maxForecastDays
+	}
+	return days
+}
+
 // NewCommand returns the `weather` module command: a parent that groups the
 // current and forecast subcommands.
 func NewCommand() *cobra.Command {
@@ -107,11 +118,10 @@ func newForecastCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if days < 1 {
-				days = 1
-			}
-			if days > maxForecastDays {
-				days = maxForecastDays
+			if clamped := clampDays(days); clamped != days {
+				fmt.Fprintf(cmd.ErrOrStderr(),
+					"note: --days %d out of range; using %d (valid 1–%d)\n", days, clamped, maxForecastDays)
+				days = clamped
 			}
 			client, ctx, cancel := buildClient(cmd, timeout)
 			defer cancel()
@@ -157,6 +167,9 @@ func locationArgs(cmd *cobra.Command, args []string) (name string, hasCoords boo
 	}
 	hasCoords = latSet && lonSet
 	if hasCoords {
+		if name != "" {
+			return "", false, &clierr.UsageError{Msg: "give a location name or --lat/--lon, not both"}
+		}
 		lat, _ := cmd.Flags().GetFloat64("lat")
 		lon, _ := cmd.Flags().GetFloat64("lon")
 		if lat < -90 || lat > 90 {
@@ -197,7 +210,7 @@ func noticeResolved(cmd *cobra.Command, name string, loc Location, hasCoords boo
 	if hasCoords {
 		return
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "weather: resolved %q → %s (%.4f, %.4f)\n",
+	fmt.Fprintf(cmd.ErrOrStderr(), "note: resolved %q → %s (%.4f, %.4f)\n",
 		name, locationLabel(loc), loc.Lat, loc.Lon)
 }
 
