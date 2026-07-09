@@ -8,6 +8,7 @@ import (
 	"github.com/bepitulaz/agent-helper/internal/agentrun"
 	"github.com/bepitulaz/agent-helper/internal/search"
 	"github.com/bepitulaz/agent-helper/internal/transport"
+	"github.com/bepitulaz/agent-helper/internal/weather"
 )
 
 // NewRootCommand builds the root command and registers every module. Adding a
@@ -35,6 +36,7 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(search.NewCompanyCommand()) // company_search (Exa company vertical)
 	root.AddCommand(agentrun.NewCommand())      // exa_agent_run (Exa Agent + Connect)
 	root.AddCommand(transport.NewCommand())     // tallinn_transport (Tallinn open transit data)
+	root.AddCommand(weather.NewCommand())       // weather (Open-Meteo, no key)
 
 	return root
 }

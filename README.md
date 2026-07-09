@@ -4,8 +4,8 @@ A small, modular CLI that AI agents (e.g. Claude Code or a Hermes agent) can she
 out to in order to accomplish tasks. Each capability is a self-contained **module**
 (subcommand); adding a new one is a single line of wiring.
 
-Modules today span web search, Exa people/company verticals, the Exa Agent API, and
-Tallinn's open public-transport data — see the table below.
+Modules today span web search, Exa people/company verticals, the Exa Agent API,
+Tallinn's open public-transport data, and worldwide weather — see the table below.
 
 > **Using this from an agent?** See **[AGENTS.md](AGENTS.md)** for a copy-pasteable
 > tool contract (invocation, output shapes, exit codes), or run `agent-helper <module> --help`.
@@ -18,6 +18,7 @@ Tallinn's open public-transport data — see the table below.
 | `people_search` / `company_search` | Exa vertical searches for people and companies (`category=people` / `category=company`). Results carry structured details: role/company/location for people; founding year/HQ/size/description for companies. (Exa-only; if Exa is unavailable they fall back to a general Brave web search.) |
 | `exa_agent_run` | Run an **Exa Agent** (the asynchronous `/agent/runs` API) with **Connect** data sources such as **Fiber.ai**, for deeper structured research and **B2B lead generation/enrichment**. A run is created, then polled to completion, and returns JSON matching your schema. Premium and slower than `web_search`; each run has a dollar cost (reported as `costDollars`). **Exa-only — no fallback.** |
 | `tallinn_transport` | Query Tallinn's open public-transport data (transport.tallinn.ee) for buses, trolleys, and trams. Subcommands: `route` (plan an A→B journey, with transfers via GTFS), `stop_departures` (live departures from a stop, SIRI feed), and `line_info` (a line's directions, operating days, and ordered stops). **No API key and no external provider — the data is open.** Aliases: `tallinn-transport`, `transport`. |
+| `weather` | Look up worldwide weather from **Open-Meteo** ([open-meteo.com](https://open-meteo.com)). Subcommands: `current` (current conditions) and `forecast` (a daily forecast, up to 16 days). Give a place name — geocoded via Open-Meteo's free endpoint — or `--lat`/`--lon`; metric by default, `--units imperial` for °F/mph/inch. **No API key required — Open-Meteo is free for non-commercial use.** Alias: `wx`. |
 
 ## Features
 
@@ -64,11 +65,12 @@ other module keeps working. Configure only the services whose modules you actual
 | `EXA_AGENT_BASE_URL` | `exa_agent_run` | Override the Exa Agent `/agent/runs` endpoint. |
 | `BRAVE_BASE_URL` | `web_search` | Override the Brave endpoint. |
 | `TALLINN_TRANSPORT_BASE_URL` | `tallinn_transport` | Override the Tallinn transport host (testing only). |
+| `WEATHER_BASE_URL` | `weather` | Override the Open-Meteo forecast host (testing only). |
 | `AGENT_HELPER_CONFIG` | all | Override the key-file path. |
 
 \* `web_search` needs **either** `EXA_API_KEY` **or** `BRAVE_API_KEY` (Exa preferred, Brave
 fallback); the people/company verticals and `exa_agent_run` require `EXA_API_KEY`.
-**`tallinn_transport` needs no key** — its data source is open, so it works with nothing configured.
+**`tallinn_transport` and `weather` need no key** — their data sources are open, so they work with nothing configured.
 
 ### Recommended: the key file
 
@@ -116,6 +118,11 @@ agent-helper exa_agent_run --json --source fiber --effort high "seed-stage finte
 agent-helper tallinn_transport route --from "Viru" --to "Kadriorg"
 agent-helper tallinn_transport stop_departures --stop "Viru" --next 5 --json
 agent-helper tallinn_transport line_info --line 3 --transport tram
+
+# Weather (Open-Meteo, no key) — current conditions and daily forecast:
+agent-helper weather current "Tallinn"
+agent-helper weather forecast "Berlin" --days 5 --json
+agent-helper weather current --lat 59.44 --lon 24.75 --units imperial
 ```
 
 ### Flags
@@ -158,8 +165,8 @@ A one-line `notice: ...` is written to **stderr** whenever a fallback occurs.
 
 `people_search` / `company_search` fall back to a general Brave web search when Exa
 is unavailable. **`exa_agent_run` does not fall back** — it is Exa-only and requires
-`EXA_API_KEY`. **`tallinn_transport` is unrelated to this** — it uses no Exa/Brave
-provider and needs no key, so it never emits a config error (exit `3`).
+`EXA_API_KEY`. **`tallinn_transport` and `weather` are unrelated to this** — they use no
+Exa/Brave provider and need no key, so they never emit a config error (exit `3`).
 
 ## Exit codes
 

@@ -22,6 +22,7 @@ agent-helper <module> --help       # usage, flags, output format, exit codes
 | `people_search` / `company_search` | Exa vertical searches for people and companies (`category=people` / `category=company`). Results carry structured details: role/company/location for people; founding year/HQ/size/description for companies. (Exa-only; if Exa is unavailable they fall back to a general Brave web search.) |
 | `exa_agent_run` | Run an **Exa Agent** (the asynchronous `/agent/runs` API) with **Connect** data sources such as **Fiber.ai**, for deeper structured research and **B2B lead generation/enrichment**. A run is created, then polled to completion, and returns JSON matching your schema. Premium and slower than `web_search`; each run has a dollar cost (reported as `costDollars`). **Exa-only — no fallback.** |
 | `tallinn_transport` | Query Tallinn's open public-transport data (transport.tallinn.ee) for buses, trolleys, and trams. Subcommands: `route` (plan an A→B journey, with transfers via GTFS), `stop_departures` (live departures from a stop, SIRI feed), and `line_info` (a line's directions, operating days, and ordered stops). **No API key and no external provider — the data is open.** Aliases: `tallinn-transport`, `transport`. |
+| `weather` | Look up worldwide weather from **Open-Meteo** ([open-meteo.com](https://open-meteo.com)). Subcommands: `current` (current conditions) and `forecast` (a daily forecast, up to 16 days). Give a place name — geocoded via Open-Meteo's free endpoint — or `--lat`/`--lon`; metric by default, `--units imperial` for °F/mph/inch. **No API key required — Open-Meteo is free for non-commercial use.** Alias: `wx`. |
 
 ---
 
@@ -517,6 +518,150 @@ agent-helper tallinn_transport route --from "Balti jaam" --to "Kadriorg" --json
 
 > **Base URL override (testing only):** set `TALLINN_TRANSPORT_BASE_URL` to point
 > the module at a different host. Leave it unset for normal use.
+
+---
+
+## Module: `weather`
+
+Look up **current conditions** and a **multi-day daily forecast** for anywhere in
+the world, from **Open-Meteo** (open-meteo.com). Give a place name (geocoded for
+you) or explicit coordinates. Use it for "what's the weather in X", "will it rain in
+X this week", temperature, wind, and precipitation.
+
+> **No API key required** — Open-Meteo is free for non-commercial use. A place name
+> is resolved via Open-Meteo's free geocoding endpoint; pass `--lat`/`--lon` to skip
+> geocoding. Metric by default; `--units imperial` switches to °F/mph/inch.
+> Alias: `wx`.
+
+### Subcommands
+
+| Subcommand | Aliases | Purpose |
+|------------|---------|---------|
+| `current` | `now` | Current conditions: condition, temperature (+ feels-like), humidity, precipitation, wind. |
+| `forecast` | `daily` | Daily forecast (1–16 days): condition, min/max temperature, total precipitation, max wind. |
+
+Location input is the same for both: a positional place **name** (all args joined,
+e.g. `current New York`) **or** `--lat` and `--lon` together. Every subcommand
+accepts `--units metric|imperial` (default `metric`), `--json`, and `--timeout <dur>`.
+Results go to **stdout**; the resolved-location notice and errors go to **stderr**.
+
+### Exit codes (all subcommands)
+
+| Code | Meaning | What to do |
+|------|---------|-----------|
+| `0` | Success (**including "no location found"**) | Read stdout. |
+| `1` | Runtime failure (network, timeout, bad response) | Retry or report; check stderr. |
+| `2` | Usage error (missing location, bad `--units`, only one of `--lat`/`--lon`) | Fix the command. |
+| `130` | Canceled (SIGINT) | The call was interrupted. |
+
+There is **no config/exit-3 case** — no key is ever needed. A name that matches no
+place is a **success** (exit 0): text prints "No location found for …"; JSON is
+`{"query":"…","found":false}`.
+
+---
+
+#### `current` — current conditions
+
+- **Command:** `agent-helper weather current <location> [--units metric|imperial] [--json] [--timeout <dur>]`
+- **When to use:** the user asks for the weather *right now* somewhere.
+- **Location:** a place name to geocode, or `--lat <deg> --lon <deg>` to skip geocoding.
+
+| Flag | Required | Default | Meaning |
+|------|----------|---------|---------|
+| `<location>` | name **or** coords | — | Place name (positional). Omit when using `--lat`/`--lon`. |
+| `--lat` / `--lon` | with each other | — | Coordinates; providing both skips geocoding. |
+| `--units` | no | `metric` | `metric` (°C, km/h, mm) or `imperial` (°F, mph, inch). |
+| `--json` | no | `false` | Emit JSON instead of text. |
+| `--timeout` | no | `0` | Request timeout (e.g. `15s`); `0` = CLI default. |
+
+**Text:**
+
+```
+Current weather — Tallinn, Harju, Estonia
+Coordinates: 59.4370, 24.7535 · Europe/Tallinn
+As of: 2026-07-09T22:15 (day)
+
+  Condition:     Clear sky
+  Temperature:   18.0 °C (feels like 18.4 °C)
+  Humidity:      82 %
+  Precipitation: 0.0 mm
+  Wind:          8.6 km/h from ENE (67°)
+```
+
+**JSON (`--json`):**
+
+```json
+{"location":{"name":"Tallinn","admin1":"Harju","country":"Estonia","timezone":"Europe/Tallinn","latitude":59.43696,"longitude":24.75353},"time":"2026-07-09T22:15","is_day":true,"weather_code":0,"condition":"Clear sky","temperature":18.0,"apparent_temperature":18.4,"relative_humidity":82,"precipitation":0,"wind_speed":8.6,"wind_direction":67,"units":{"temperature":"°C","wind_speed":"km/h","precipitation":"mm"}}
+```
+
+- `condition` is the human reading of the WMO `weather_code`.
+- `units` tells you how to read the numbers — they change with `--units`.
+
+```bash
+agent-helper weather current "Tallinn"
+agent-helper weather current --lat 59.44 --lon 24.75 --units imperial --json
+```
+
+---
+
+#### `forecast` — daily forecast
+
+- **Command:** `agent-helper weather forecast <location> [--days N] [--units …] [--json] [--timeout <dur>]`
+- **When to use:** the user asks about the next few days (rain, temperature trend).
+- **Location:** same as `current`.
+
+| Flag | Required | Default | Meaning |
+|------|----------|---------|---------|
+| `<location>` | name **or** coords | — | Place name (positional). |
+| `--lat` / `--lon` | with each other | — | Coordinates; skips geocoding. |
+| `--days` | no | `7` | Forecast horizon, clamped to 1–16. |
+| `--units` | no | `metric` | `metric` or `imperial`. |
+| `--json` | no | `false` | Emit JSON instead of text. |
+| `--timeout` | no | `0` | Request timeout; `0` = default. |
+
+**Text:**
+
+```
+5-day forecast — Berlin, State of Berlin, Germany
+Coordinates: 52.5244, 13.4105 · Europe/Berlin
+
+  2026-07-09  Overcast               12.6–23.8 °C   precip 0.0 mm   wind ≤ 16.2 km/h
+  2026-07-10  Overcast               15.3–25.5 °C   precip 0.0 mm   wind ≤ 16.9 km/h
+```
+
+**JSON (`--json`):**
+
+```json
+{"location":{"name":"Berlin","admin1":"State of Berlin","country":"Germany","timezone":"Europe/Berlin","latitude":52.52437,"longitude":13.41053},"days":[{"date":"2026-07-09","weather_code":3,"condition":"Overcast","temperature_max":23.8,"temperature_min":12.6,"precipitation_sum":0,"wind_speed_max":16.2}],"units":{"temperature":"°C","wind_speed":"km/h","precipitation":"mm"}}
+```
+
+- `days` is one object per calendar date (length = `--days`, capped at 16).
+
+```bash
+agent-helper weather forecast "Berlin" --days 5
+agent-helper weather forecast --lat 52.52 --lon 13.41 --days 3 --json
+```
+
+### Recommended usage pattern
+
+```bash
+# What's the weather in a city right now?
+if out=$(agent-helper weather current "Tallinn" --json); then
+    echo "$out"        # exit 0. {"found":false} means the name didn't geocode — try a more specific name.
+else
+    echo "weather lookup failed (exit $?)" >&2   # inspect stderr + exit code
+fi
+```
+
+### Receipt
+
+- **Input:** "what's the weather in Tallinn right now?"
+- **Tool call:** `agent-helper weather current Tallinn --json`
+- **Output:** `{"location":{"name":"Tallinn","country":"Estonia",…,"latitude":59.43696,"longitude":24.75353},"time":"2026-07-09T22:15","is_day":true,"weather_code":0,"condition":"Clear sky","temperature":18.0,"relative_humidity":82,"wind_speed":8.6,"units":{"temperature":"°C","wind_speed":"km/h","precipitation":"mm"}}`
+- **Verify before trusting:** the place name is geocoded to its **first** match — confirm `location.name`/`country` (and `latitude`/`longitude`) are the place you meant; the resolved location is also echoed to stderr. A `{"query":"…","found":false}` result (exit 0) means the name matched nothing, not a failure — retry with a more specific name or use `--lat`/`--lon`. Read numbers using the `units` object (they change with `--units`).
+
+> **Base URL override (testing only):** set `WEATHER_BASE_URL` to point the forecast
+> requests at a different host. Leave it unset for normal use.
 
 ---
 
