@@ -24,6 +24,12 @@ func NewRootCommand() *cobra.Command {
 		SilenceErrors: true, // we print to stderr and choose exit codes ourselves
 		SilenceUsage:  true,
 	}
+	// --verbose / -v switches every module's stderr notice sink from
+	// one-line human text to one-record-per-line JSON, for agents that
+	// want to pipe stderr into `jq` or a log collector.
+	var verbose bool
+	root.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false,
+		"emit structured JSON records to stderr for notices")
 	// Turn cobra flag-parsing errors into UsageErrors so they map to the usage
 	// exit code uniformly.
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {

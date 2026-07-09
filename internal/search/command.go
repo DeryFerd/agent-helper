@@ -2,7 +2,6 @@ package search
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 
 	"github.com/bepitulaz/agent-helper/internal/config"
 	"github.com/bepitulaz/agent-helper/internal/httpx"
+	"github.com/bepitulaz/agent-helper/internal/log"
 )
 
 const (
@@ -106,9 +106,7 @@ func newSearchCommand(spec commandSpec) *cobra.Command {
 				Client:       httpx.New(),
 				ExaBaseURL:   cfg.Get(envExaBaseURL),
 				BraveBaseURL: cfg.Get(envBraveBaseURL),
-				Notice: func(format string, a ...any) {
-					fmt.Fprintf(cmd.ErrOrStderr(), format, a...)
-				},
+				Notice:       log.NoticeForCommand(cmd, "web_search"),
 			})
 			if err != nil {
 				return err
