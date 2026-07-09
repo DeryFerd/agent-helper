@@ -17,7 +17,7 @@ Tallinn's open public-transport data — see the table below.
 | `web_search` | Web search with a unified result model. **Exa** ([exa.ai](https://exa.ai)) is the primary provider. **Brave Search** ([brave.com/search/api](https://brave.com/search/api/)) is the fallback, used automatically when Exa is unavailable (monthly/quota limit, invalid key, or a transient error), or when only `BRAVE_API_KEY` is set. |
 | `people_search` / `company_search` | Exa vertical searches for people and companies (`category=people` / `category=company`). Results carry structured details: role/company/location for people; founding year/HQ/size/description for companies. (Exa-only; if Exa is unavailable they fall back to a general Brave web search.) |
 | `exa_agent_run` | Run an **Exa Agent** (the asynchronous `/agent/runs` API) with **Connect** data sources such as **Fiber.ai**, for deeper structured research and **B2B lead generation/enrichment**. A run is created, then polled to completion, and returns JSON matching your schema. Premium and slower than `web_search`; each run has a dollar cost (reported as `costDollars`). **Exa-only — no fallback.** |
-| `tallinn_transport` | Query Tallinn's open public-transport data (transport.tallinn.ee) for buses, trolleys, and trams. Subcommands: `route` (find single A→B routes, no transfers), `stop_departures` (live departures from a stop, SIRI feed), and `line_info` (a line's directions, operating days, and ordered stops). **No API key and no external provider — the data is open.** Aliases: `tallinn-transport`, `transport`. |
+| `tallinn_transport` | Query Tallinn's open public-transport data (transport.tallinn.ee) for buses, trolleys, and trams. Subcommands: `route` (plan an A→B journey, with transfers via GTFS), `stop_departures` (live departures from a stop, SIRI feed), and `line_info` (a line's directions, operating days, and ordered stops). **No API key and no external provider — the data is open.** Aliases: `tallinn-transport`, `transport`. |
 
 ## Features
 
@@ -112,7 +112,7 @@ agent-helper company_search --json "vector database startups"
 agent-helper exa_agent_run Find AI infrastructure companies hiring founding designers
 agent-helper exa_agent_run --json --source fiber --effort high "seed-stage fintech in the EU"
 
-# Tallinn public transport (no key needed) — routes, live departures, line info:
+# Tallinn public transport (with transfers via GTFS) — routes, live departures, line info:
 agent-helper tallinn_transport route --from "Viru" --to "Kadriorg"
 agent-helper tallinn_transport stop_departures --stop "Viru" --next 5 --json
 agent-helper tallinn_transport line_info --line 3 --transport tram
