@@ -118,6 +118,13 @@ else
 fi
 ```
 
+### Receipt
+
+- **Input:** "look up how Go's context package handles cancellation."
+- **Tool call:** `agent-helper web_search --json -n 5 "golang context cancellation"`
+- **Output:** `{"query":"golang context cancellation","provider":"exa","results":[{"title":"…","url":"https://…","snippet":"…"}]}`
+- **Verify before trusting:** check `provider` (Exa vs. the Brave fallback) and open each `url` — snippets are truncated to ~300 chars unless `--full`, so don't quote them as fact. An empty `results` array is success (exit 0), not an error.
+
 ---
 
 ## Module: `people_search`
@@ -139,6 +146,13 @@ agent-helper people_search co-founders of Vercel
 agent-helper people_search --json "senior ML engineers at fintech startups"
 ```
 
+### Receipt
+
+- **Input:** "who co-founded Vercel?"
+- **Tool call:** `agent-helper people_search --json "co-founders of Vercel"`
+- **Output:** `{"query":"co-founders of Vercel","provider":"exa","results":[{"title":"<person name>","url":"https://linkedin.com/in/…","snippet":"current role, company, location"}]}`
+- **Verify before trusting:** `title` is the person's name and `url` is usually a LinkedIn profile — open it to confirm identity. If `provider` is `brave`, Exa's people vertical was unavailable and results are a general web search, not people-specific.
+
 ## Module: `company_search`
 
 Find **companies** via Exa's company vertical (`category=company`).
@@ -157,6 +171,13 @@ Find **companies** via Exa's company vertical (`category=company`).
 agent-helper company_search vector database startups
 agent-helper company_search --json "fintech companies in Switzerland"
 ```
+
+### Receipt
+
+- **Input:** "find vector-database startups."
+- **Tool call:** `agent-helper company_search --json "vector database startups"`
+- **Output:** `{"query":"vector database startups","provider":"exa","results":[{"title":"<company>","url":"https://…","snippet":"founded, HQ, size, description"}]}`
+- **Verify before trusting:** `title` is the company and `url` its website — confirm the site exists and matches the query before treating it as a lead. A `brave` provider means the company vertical fell back to a general web search.
 
 ---
 
@@ -246,6 +267,13 @@ agent-helper exa_agent_run --json --source fiber --effort high "seed-stage finte
 # Constrain the columns with your own schema
 agent-helper exa_agent_run --schema @leads-schema.json "vector DB vendors with open design roles"
 ```
+
+### Receipt
+
+- **Input:** "build a list of AI-infra companies hiring founding designers."
+- **Tool call:** `agent-helper exa_agent_run --json --source fiber "AI infrastructure companies hiring founding designers"`
+- **Output:** `{"id":"agent_run_…","status":"completed","output":{"structured":{…}},"costDollars":{"total":0.0342}}`
+- **Verify before trusting:** confirm `status` is `completed` (not `failed`/`running`) before reading `output.structured`, and check `costDollars.total` — every run costs real money and there is no fallback.
 
 ---
 
@@ -480,6 +508,13 @@ fi
 agent-helper tallinn_transport route --from "Balti jaam" --to "Kadriorg" --json
 ```
 
+### Receipt
+
+- **Input:** "which tram goes from Viru to Kadriorg, and what stops are in between?"
+- **Tool call:** `agent-helper tallinn_transport route --from Viru --to Kadriorg --json`
+- **Output:** `{"from_query":"Viru","to_query":"Kadriorg","from_stops":[{"name":"Viru",…}],"routes":[{"route_num":"3","transport":"tram","direction":"Kadriorg","board":{"name":"Viru"},"alight":{"name":"Kadriorg"},"hops":5}]}`
+- **Verify before trusting:** `--from`/`--to` match stop names as case-insensitive substrings, so confirm `from_stops[].name` / `to_stops[].name` are the stops you meant. An empty `routes` array is a valid "no single route connects these stops" (exit 0), not an error — `route` lists direct routes, not transfers.
+
 > **Base URL override (testing only):** set `TALLINN_TRANSPORT_BASE_URL` to point
 > the module at a different host. Leave it unset for normal use.
 
@@ -533,5 +568,10 @@ Exit code `3` from a module means a key it needs was not resolvable.
   return `clierr.ConfigError` if a required key is empty. Do **not** add per-service
   fields to `internal/config`; no key is ever globally required, so unrelated modules
   keep working when a given service is unconfigured.
+- **Ship a receipt & no AI co-author trailers:** every module carries a receipt
+  in its section above — one real call with input, tool call, output, and a
+  "verify before trusting" note; new or changed modules must add/refresh it.
+  Commits with an AI `Co-authored-by:` trailer are auto-rejected — see
+  [CONTRIBUTING.md](CONTRIBUTING.md).
 - **Constraints:** open-source repo — never hardcode API keys, secrets, or PII;
   keys come only from the environment or the key file.

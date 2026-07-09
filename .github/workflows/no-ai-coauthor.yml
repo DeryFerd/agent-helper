@@ -1,0 +1,21 @@
+name: no-ai-coauthor
+on: pull_request
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Reject AI Co-authored-by trailers
+        run: |
+          base="origin/${{ github.base_ref }}"
+          # Matches an AI agent named INSIDE a Co-authored-by trailer only, so
+          # human co-authors (incl. GitHub noreply emails) are unaffected.
+          pattern='co-authored-by:.*(claude|anthropic|copilot|cursor|codex|openai|gemini|google-labs|devin|windsurf|aider|sourcegraph|\bamp\b|\bbot\b)'
+          if git log "$base..HEAD" --format='%B' | grep -iqE "$pattern"; then
+            echo "::error::A commit has an AI Co-authored-by trailer. Strip it (git commit --amend) — see CONTRIBUTING.md."
+            git log "$base..HEAD" --format='%B' | grep -inE "$pattern" || true
+            exit 1
+          fi
+          echo "No AI co-author trailers found."

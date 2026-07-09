@@ -178,6 +178,9 @@ provider and needs no key, so it never emits a config error (exit `3`).
    ```go
    root.AddCommand(yourmodule.NewCommand())
    ```
+3. Add a **receipt** to your module's section in `AGENTS.md`: one real
+   invocation with its input, output, and what an agent should verify before
+   trusting it (see [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 Keep provider/business logic in the module package and reuse `internal/output` for rendering.
 
@@ -188,6 +191,13 @@ go test ./...     # run the test suite (no network calls)
 go vet ./...
 go build -o agent-helper .
 ```
+
+## Contributing
+
+Vibe-coded PRs are welcome. Three rules: (1) AI-written code is fine;
+(2) commits with an AI `Co-authored-by:` trailer are auto-rejected by CI;
+(3) every module ships a **receipt** (input, tool call, output, and what to
+verify) in its AGENTS.md section. See **[CONTRIBUTING.md](CONTRIBUTING.md)**.
 
 ## License
 
