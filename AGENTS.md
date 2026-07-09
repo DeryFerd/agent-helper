@@ -240,6 +240,242 @@ agent-helper exa_agent_run --schema @leads-schema.json "vector DB vendors with o
 
 ---
 
+## Module: `tallinn_transport`
+
+Query **Tallinn's open public-transport data** (transport.tallinn.ee): plan
+single A→B routes, list **live** stop departures, and describe a line's
+directions, operating days, and stops. Use it for anything about buses, trolleys,
+and trams in Tallinn, Estonia — timetables, which line connects two stops, or when
+the next vehicle leaves.
+
+> **No API key required** and **no external provider** — the data comes from
+> Tallinn's public transport portal. The static stops/routes databases are fetched
+> once and cached for the process; live departures are fetched fresh each call.
+> Aliases: `tallinn-transport`, `transport`.
+
+### Subcommands
+
+| Subcommand | Aliases | Purpose |
+|------------|---------|---------|
+| `route` | `plan` | Find single routes (no transfers) that serve an origin stop before a destination stop. |
+| `stop_departures` | `stop-departures`, `departures` | Show upcoming live departures from a stop (SIRI feed). |
+| `line_info` | `line-info`, `line` | Describe a line: each direction's headsign, operating weekdays, and stops in order. |
+
+Every subcommand accepts `--json` (structured output for parsing) and
+`--timeout <dur>` (e.g. `15s`; `0` = CLI default). Results go to **stdout**;
+notices (e.g. "showing departures for a nearby stop") and errors go to **stderr**.
+
+### Exit codes (all subcommands)
+
+| Code | Meaning | What to do |
+|------|---------|-----------|
+| `0` | Success (**including no matches**) | Read stdout. |
+| `1` | Runtime failure (network, timeout, upstream HTTP error) | Retry or report; check stderr. |
+| `2` | Usage error (missing/invalid flag) | Fix the command. |
+| `130` | Canceled (SIGINT) | The call was interrupted. |
+
+There is **no config/exit-3 case** here — no key is ever needed. A query that
+matches nothing is a **success** (exit 0) with a "No … match" message (text) or
+empty arrays (JSON).
+
+---
+
+#### `route` — find single routes A→B
+
+- **Command:** `agent-helper tallinn_transport route --from <stop> --to <stop> [--json] [--timeout <dur>]`
+- **When to use:** the user asks which line(s) go directly from one stop to
+  another. This is **not** a full trip planner: it lists direct routes (no
+  transfers) whose stop sequence visits an origin stop *before* a destination stop,
+  and reports the stops in between.
+- **Matching:** `--from`/`--to` are matched **case-insensitively as substrings** of
+  stop names, so `Viru` may match several stops; all matching combinations are shown.
+
+| Flag | Required | Meaning |
+|------|----------|---------|
+| `--from <name>` | yes | Origin stop name (case-insensitive substring). |
+| `--to <name>` | yes | Destination stop name (case-insensitive substring). |
+| `--json` | no | Emit JSON instead of text. |
+| `--timeout <dur>` | no | Request timeout, e.g. `15s` (`0` = default). |
+
+**Text:**
+
+```
+Routes from "Viru" to "Kadriorg":
+
+tram 3 → Kadriorg
+  board:  Viru
+  alight: Kadriorg (5 stops)
+  via:    Hobujaama, Mere pst., Vabaduse väljak
+```
+
+If either endpoint matches no stop, it prints `No stops match --from "…".` /
+`No stops match --to "…".`; if stops match but no single route connects them in
+that direction, it prints `(no single route connects these stops in this direction)`.
+
+**JSON (`--json`):**
+
+```json
+{
+  "from_query": "Viru",
+  "to_query": "Kadriorg",
+  "from_stops": [ { "id": "…", "name": "Viru", "lat": 59.437, "lng": 24.753 } ],
+  "to_stops": [ { "id": "…", "name": "Kadriorg" } ],
+  "routes": [
+    {
+      "route_num": "3",
+      "transport": "tram",
+      "direction": "Kadriorg",
+      "board":  { "id": "…", "name": "Viru" },
+      "alight": { "id": "…", "name": "Kadriorg" },
+      "intermediate_stops": [ { "id": "…", "name": "Hobujaama" } ],
+      "hops": 5
+    }
+  ]
+}
+```
+
+- `routes` is the list of legs (empty when nothing connects the stops); `hops` is
+  the number of stops travelled from `board` to `alight`.
+
+```bash
+agent-helper tallinn_transport route --from "Viru" --to "Telliskivi"
+agent-helper tallinn_transport route --from Balti --to Kadriorg --json
+```
+
+---
+
+#### `stop_departures` — live departures from a stop
+
+- **Command:** `agent-helper tallinn_transport stop_departures --stop <name> [--next N] [--time HH:MM] [--json] [--timeout <dur>]`
+- **When to use:** the user wants to know when the next buses/trolleys/trams leave a
+  given stop, right now (or from a given reference time). Data is the **live SIRI
+  feed**, fetched fresh on every call.
+- **Matching & fallback:** the stop is matched by name (case-insensitive substring).
+  Its SiriID drives the real-time query; if the matched stop has **no SiriID**, the
+  nearest stop that does is used instead (noted on stderr). If several stops match,
+  the first SIRI-enabled one is used (also noted on stderr).
+
+| Flag | Required | Default | Meaning |
+|------|----------|---------|---------|
+| `--stop <name>` | yes | — | Stop name (case-insensitive substring). |
+| `--next <N>` | no | `10` | Show at most N upcoming departures (`0` = all). |
+| `--time <HH:MM>` | no | feed's current time | Reference time; only departures at/after it are shown. Hours may exceed 24 for post-midnight service. |
+| `--json` | no | off | Emit JSON instead of text. |
+| `--timeout <dur>` | no | default | Request timeout, e.g. `15s` (`0` = default). |
+
+**Text:** each row is `<expected HH:MM>  <in N min>  <transport>  <line> → <destination>`, with a ♿ marker for low-floor vehicles:
+
+```
+Departures from Viru (as of 08:31)
+  08:33  2 min  tram     3    → Kadriorg  ♿
+  08:35  4 min  bus      5    → Väike-Õismäe
+  08:40  9 min  trolley  1    → Kadriorg
+```
+
+Relative time shows `due` (within 30s), `<1 min`, or whole minutes. If the stop
+isn't found it prints `No stops match --stop "…".`; with no upcoming departures it
+prints `(no upcoming departures)`.
+
+**JSON (`--json`):**
+
+```json
+{
+  "query": "Viru",
+  "stop": { "id": "…", "siri_id": "…", "name": "Viru", "lat": 59.437, "lng": 24.753 },
+  "server_time": "08:31",
+  "reference_time": "08:31",
+  "departures": [
+    { "route_num": "3", "transport": "tram", "expected": "08:33", "in": "2 min", "destination": "Kadriorg", "low_floor": true }
+  ]
+}
+```
+
+- `server_time` is the feed's "now"; `reference_time` is `server_time` unless
+  `--time` overrode it. `departures` is filtered to `expected >= reference_time`,
+  sorted, and capped at `--next`.
+
+```bash
+agent-helper tallinn_transport stop_departures --stop "Viru"
+agent-helper tallinn_transport stop_departures --stop Hobujaama --next 5 --time 08:30 --json
+```
+
+---
+
+#### `line_info` — describe a line
+
+- **Command:** `agent-helper tallinn_transport line_info --line <number> [--transport <type>] [--json] [--timeout <dur>]`
+- **When to use:** the user wants a line's route: each direction's headsign, the
+  weekdays it runs, and its stops in order. Matches every route whose number equals
+  `--line`; weekday-only variants of the same direction are merged so each direction
+  lists its full set of operating days once.
+
+| Flag | Required | Default | Meaning |
+|------|----------|---------|---------|
+| `--line <number>` | yes | — | Line/route number, e.g. `3`. |
+| `--transport <type>` | no | all types | Filter: `bus`, `trol`, `tram`, `regionalbus`, `commercialbus`, or `nightbus`. |
+| `--json` | no | off | Emit JSON instead of text. |
+| `--timeout <dur>` | no | default | Request timeout, e.g. `15s` (`0` = default). |
+
+**Text:**
+
+```
+tram 3 → Kadriorg
+  runs: Mon Tue Wed Thu Fri Sat Sun
+  stops (18):
+     1. Tondi
+     2. Tervishoiu Muuseum
+     …
+    18. Kadriorg
+```
+
+If nothing matches, it prints `No line matches --line "…".` (with `--transport "…"`
+appended when the filter was set).
+
+**JSON (`--json`):**
+
+```json
+{
+  "line": "3",
+  "transport": "tram",
+  "directions": [
+    {
+      "transport": "tram",
+      "direction": "Kadriorg",
+      "weekdays": "1234567",
+      "weekday_names": "Mon Tue Wed Thu Fri Sat Sun",
+      "stops": [ { "id": "…", "name": "Tondi" }, { "id": "…", "name": "Kadriorg" } ]
+    }
+  ]
+}
+```
+
+- `weekdays` are digits `1`–`7` (Mon–Sun); `weekday_names` is the same set as short
+  names. `directions` is empty when nothing matches.
+
+```bash
+agent-helper tallinn_transport line_info --line 3 --transport tram
+agent-helper tallinn_transport line_info --line 8 --json
+```
+
+### Recommended usage pattern
+
+```bash
+# When are the next trams/buses leaving my stop?
+if out=$(agent-helper tallinn_transport stop_departures --stop "Viru" --next 5 --json); then
+    echo "$out"        # exit 0: parse JSON (empty "departures" == nothing upcoming)
+else
+    echo "departures lookup failed (exit $?)" >&2   # inspect stderr + exit code
+fi
+
+# Which line goes from A to B, and what stops are in between?
+agent-helper tallinn_transport route --from "Balti jaam" --to "Kadriorg" --json
+```
+
+> **Base URL override (testing only):** set `TALLINN_TRANSPORT_BASE_URL` to point
+> the module at a different host. Leave it unset for normal use.
+
+---
+
 ## Configuration (keys)
 
 **All keys are optional.** The CLI needs none to run; each module reads only the
