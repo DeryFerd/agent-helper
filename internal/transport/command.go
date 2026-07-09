@@ -28,18 +28,23 @@ func NewCommand() *cobra.Command {
 	return cmd
 }
 
+// maxTransfersCap bounds --max-transfers so the planner can't be asked for an
+// unreasonable search depth.
+const maxTransfersCap = 5
+
 // newRouteCommand builds `tallinn_transport route --from … --to …`.
 func newRouteCommand() *cobra.Command {
 	var (
-		from    string
-		to      string
-		asJSON  bool
-		timeout time.Duration
+		from         string
+		to           string
+		maxTransfers int
+		asJSON       bool
+		timeout      time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:           "route",
 		Aliases:       []string{"plan"},
-		Short:         "Find single routes connecting two stops (A→B)",
+		Short:         "Plan an A→B journey, with transfers (GTFS)",
 		Long:          routeLong,
 		Example:       routeExample,
 		SilenceErrors: true,
@@ -49,10 +54,16 @@ func newRouteCommand() *cobra.Command {
 			if from == "" || to == "" {
 				return &clierr.UsageError{Msg: "route requires --from and --to stop names"}
 			}
+			if maxTransfers < 0 {
+				maxTransfers = 0
+			}
+			if maxTransfers > maxTransfersCap {
+				maxTransfers = maxTransfersCap
+			}
 			client, ctx, cancel := buildClient(cmd, timeout)
 			defer cancel()
 
-			plan, err := client.PlanRoute(ctx, from, to)
+			plan, err := client.PlanRoute(ctx, from, to, maxTransfers)
 			if err != nil {
 				return err
 			}
@@ -61,8 +72,9 @@ func newRouteCommand() *cobra.Command {
 	}
 	cmd.Flags().StringVar(&from, "from", "", "origin stop name (case-insensitive substring)")
 	cmd.Flags().StringVar(&to, "to", "", "destination stop name (case-insensitive substring)")
+	cmd.Flags().IntVar(&maxTransfers, "max-transfers", 2, "maximum transfers to consider (0 = direct only, max 5)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON instead of text")
-	cmd.Flags().DurationVar(&timeout, "timeout", 0, "request timeout, e.g. 15s (0 = default)")
+	cmd.Flags().DurationVar(&timeout, "timeout", 60*time.Second, "request timeout, e.g. 90s (first run downloads the GTFS feed)")
 	return cmd
 }
 
@@ -179,12 +191,13 @@ func buildClient(cmd *cobra.Command, timeout time.Duration) (*Client, context.Co
 const moduleLong = `Query Tallinn's open public-transport data (transport.tallinn.ee) — no API key needed.
 
 SUBCOMMANDS
-  route            find single routes connecting two stops (A→B)
+  route            plan an A→B journey, with transfers (GTFS)
   stop_departures  show upcoming departures from a stop (live SIRI feed)
   line_info        describe a line: directions, operating days, and stops in order
 
 The static stops and routes databases are fetched once and cached for the process;
-live departures are fetched fresh on every call. Override the base URL with
+live departures are fetched fresh on every call. Route planning additionally uses
+the Estonia unified GTFS feed, cached on disk for a day. Override the base URL with
 TALLINN_TRANSPORT_BASE_URL.
 
 OUTPUT
@@ -197,16 +210,21 @@ EXIT CODES
   2   usage error (missing or invalid flag)
   130 canceled (SIGINT)`
 
-const routeLong = `Find every single route that serves a --from stop and then, later in the same
-direction, a --to stop.
+const routeLong = `Plan a journey from a --from stop to a --to stop, including transfers.
 
-This is NOT a full trip planner: it lists direct routes (no transfers) whose stop
-sequence visits an origin stop before a destination stop, and reports the stops in
-between. Stop names are matched case-insensitively as substrings, so a query like
-"Viru" may match several stops; all matching combinations are shown.`
+Planning uses the Estonia unified GTFS feed, which carries every TLT line and trip,
+so it can chain rides across transfers. Use --max-transfers to bound the search
+(0 = direct only, default 2, max 5). The result is a single journey: one leg for a
+direct trip, plus one leg per transfer. Stop names are matched case-insensitively as
+substrings.
 
-const routeExample = `  agent-helper tallinn_transport route --from "Viru" --to "Telliskivi"
-  agent-helper tallinn_transport route --from Balti --to Kadriorg --json`
+The GTFS feed (~48MB) is downloaded on first use and cached on disk for a day, so
+the first route call is slower — raise --timeout if it is not enough. If the feed
+can't be fetched, planning falls back to the direct-only routes.txt data; the JSON
+"source" field reports "gtfs" or "legacy".`
+
+const routeExample = `  agent-helper tallinn_transport route --from "Haabersti" --to "Sikupilli"
+  agent-helper tallinn_transport route --from Balti --to Kadriorg --max-transfers 1 --json`
 
 const departuresLong = `Show the next departures from a stop using the live SIRI feed.
 

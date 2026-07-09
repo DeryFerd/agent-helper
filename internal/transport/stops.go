@@ -50,6 +50,7 @@ type Stop struct {
 type Client struct {
 	http    *http.Client
 	baseURL string
+	gtfsURL string
 	notice  func(string, ...any)
 
 	stopsOnce sync.Once
@@ -60,11 +61,16 @@ type Client struct {
 	routesOnce sync.Once
 	routes     []Route
 	routesErr  error
+
+	gtfsOnce sync.Once
+	gtfs     *gtfsData
+	gtfsErr  error
 }
 
 // Options configures a Client. Zero values fall back to sensible defaults.
 type Options struct {
 	BaseURL string
+	GTFSURL string // override the GTFS feed URL (defaults to gtfsURL; mainly for tests)
 	Client  *http.Client
 	Notice  func(string, ...any) // stderr sink for non-fatal notices
 }
@@ -83,7 +89,11 @@ func NewClient(opts Options) *Client {
 	if notice == nil {
 		notice = func(string, ...any) {}
 	}
-	return &Client{http: hc, baseURL: base, notice: notice}
+	gtfs := strings.TrimSpace(opts.GTFSURL)
+	if gtfs == "" {
+		gtfs = gtfsURL
+	}
+	return &Client{http: hc, baseURL: base, gtfsURL: gtfs, notice: notice}
 }
 
 // get performs a GET and returns the (size-capped) body. Non-2xx is a runtime error.

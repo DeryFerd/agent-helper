@@ -5,6 +5,14 @@ import (
 	"strings"
 )
 
+// GTFS feed used for transfer-aware route planning. The transport.tallinn.ee
+// routes.txt defines only three lines, so multi-leg planning relies on the Estonia
+// unified GTFS feed, which carries every TLT line and trip.
+const (
+	gtfsURL     = "https://eu-gtfs.remix.com/estonia_unified_gtfs.zip"
+	tltAgencyID = "10312960" // "Aktsiaselts Tallinna Linnatransport"
+)
+
 // Column indices in a routes.txt route-definition line. All fields we surface sit
 // at or before RouteStops, so they are unaffected by the RouteStops delimiter.
 const (
@@ -118,51 +126,84 @@ type StopRef struct {
 	Name string `json:"name,omitempty"`
 }
 
-// RouteLeg is a single-route way to get from a boarding stop to an alighting stop.
-type RouteLeg struct {
-	RouteNum  string    `json:"route_num"`
-	Transport string    `json:"transport"`
-	Direction string    `json:"direction"`
-	Board     StopRef   `json:"board"`
-	Alight    StopRef   `json:"alight"`
-	Between   []StopRef `json:"intermediate_stops"`
-	Hops      int       `json:"hops"` // stops travelled from board to alight
+// Leg is one ride within a journey: board a route at one stop and alight later on
+// the same route. A direct journey has one leg; each transfer adds a leg.
+type Leg struct {
+	RouteNum     string    `json:"route_num"`
+	Transport    string    `json:"transport"`
+	Direction    string    `json:"direction"`
+	Board        StopRef   `json:"board"`
+	Alight       StopRef   `json:"alight"`
+	Intermediate []StopRef `json:"intermediate_stops"`
+	Hops         int       `json:"hops"` // stops travelled from board to alight
 }
 
-// RoutePlan is the result of an A→B search.
+// RoutePlan is the result of an A→B search: a single journey made of one or more
+// legs. Source records which data produced it — "gtfs" (transfer-aware) or "legacy"
+// (the direct-only routes.txt fallback).
 type RoutePlan struct {
-	FromQuery string     `json:"from_query"`
-	ToQuery   string     `json:"to_query"`
-	FromStops []Stop     `json:"from_stops"`
-	ToStops   []Stop     `json:"to_stops"`
-	Legs      []RouteLeg `json:"routes"`
+	Source    string `json:"source"`
+	FromQuery string `json:"from_query"`
+	ToQuery   string `json:"to_query"`
+	FromStops []Stop `json:"from_stops"`
+	ToStops   []Stop `json:"to_stops"`
+	Legs      []Leg  `json:"legs"`
+	Transfers int    `json:"transfers"` // 0 = direct, 1 = one transfer, …
 }
 
-// PlanRoute finds every single route that serves a --from stop before a --to stop.
-func (c *Client) PlanRoute(ctx context.Context, from, to string) (*RoutePlan, error) {
+// PlanRoute finds an A→B journey. It plans over the GTFS feed first (supporting up
+// to maxTransfers transfers) and falls back to the direct-only routes.txt data if
+// the GTFS feed can't be loaded.
+func (c *Client) PlanRoute(ctx context.Context, from, to string, maxTransfers int) (*RoutePlan, error) {
 	stops, err := c.Stops(ctx)
 	if err != nil {
 		return nil, err
 	}
-	routes, err := c.Routes(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	fromStops := matchStops(stops, from)
 	toStops := matchStops(stops, to)
 	plan := &RoutePlan{FromQuery: from, ToQuery: to, FromStops: fromStops, ToStops: toStops}
 	if len(fromStops) == 0 || len(toStops) == 0 {
 		return plan, nil
 	}
-	plan.Legs = planRoutes(routes, idSet(fromStops), idSet(toStops), c.stopsByID)
+
+	if legs, err := c.planRoutesGTFS(ctx, fromStops, toStops, maxTransfers); err == nil {
+		plan.Source = "gtfs"
+		plan.Legs = legs
+		if len(legs) > 0 {
+			plan.Transfers = len(legs) - 1
+		}
+		return plan, nil
+	} else {
+		c.notice("note: GTFS route planning unavailable (%v); using legacy routes.txt\n", err)
+	}
+
+	routes, err := c.Routes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	plan.Source = "legacy"
+	if best := bestDirectLeg(planRoutes(routes, idSet(fromStops), idSet(toStops), c.stopsByID)); best != nil {
+		plan.Legs = []Leg{*best}
+	}
 	return plan, nil
 }
 
+// planRoutesGTFS plans a transfer-aware journey using the GTFS route graph.
+func (c *Client) planRoutesGTFS(ctx context.Context, fromStops, toStops []Stop, maxTransfers int) ([]Leg, error) {
+	gd, err := c.gtfsData(ctx)
+	if err != nil {
+		return nil, err
+	}
+	origin := gd.stationsFor(fromStops)
+	dest := gd.stationsFor(toStops)
+	return gd.toLegs(gd.plan(origin, dest, maxTransfers), c.stopsByID), nil
+}
+
 // planRoutes returns one leg per route that visits a from-stop and then, later in
-// the same direction, a to-stop. Legs are deduped by route/direction/endpoints.
-func planRoutes(routes []Route, fromIDs, toIDs map[string]bool, byID map[string]Stop) []RouteLeg {
-	var legs []RouteLeg
+// the same direction, a to-stop. Legs are deduped by route/direction/endpoints. It
+// remains the direct-only fallback when the GTFS feed is unavailable.
+func planRoutes(routes []Route, fromIDs, toIDs map[string]bool, byID map[string]Stop) []Leg {
+	var legs []Leg
 	seen := make(map[string]bool)
 	for _, r := range routes {
 		fi, board := indexOfAny(r.Stops, fromIDs, 0)
@@ -183,17 +224,29 @@ func planRoutes(routes []Route, fromIDs, toIDs map[string]bool, byID map[string]
 		for _, rs := range r.Stops[fi+1 : ti] {
 			between = append(between, refFor(byID, rs.ID))
 		}
-		legs = append(legs, RouteLeg{
-			RouteNum:  r.Num,
-			Transport: r.Transport,
-			Direction: r.Name,
-			Board:     refFor(byID, board),
-			Alight:    refFor(byID, alight),
-			Between:   between,
-			Hops:      ti - fi,
+		legs = append(legs, Leg{
+			RouteNum:     r.Num,
+			Transport:    r.Transport,
+			Direction:    r.Name,
+			Board:        refFor(byID, board),
+			Alight:       refFor(byID, alight),
+			Intermediate: between,
+			Hops:         ti - fi,
 		})
 	}
 	return legs
+}
+
+// bestDirectLeg picks the shortest (fewest-stop) direct leg from the fallback
+// planner's candidates, so the legacy path yields one journey like the GTFS path.
+func bestDirectLeg(legs []Leg) *Leg {
+	var best *Leg
+	for i := range legs {
+		if best == nil || legs[i].Hops < best.Hops {
+			best = &legs[i]
+		}
+	}
+	return best
 }
 
 // indexOfAny returns the first index >= start whose stop ID is in ids, and that ID.

@@ -8,7 +8,7 @@ import (
 	"github.com/bepitulaz/agent-helper/internal/output"
 )
 
-// RenderRoutePlan writes an A→B plan as text or JSON.
+// RenderRoutePlan writes an A→B journey as text or JSON.
 func RenderRoutePlan(w io.Writer, plan *RoutePlan, asJSON bool) error {
 	if asJSON {
 		return output.JSON(w, plan)
@@ -25,20 +25,37 @@ func RenderRoutePlan(w io.Writer, plan *RoutePlan, asJSON bool) error {
 		return writeString(w, b.String())
 	}
 
-	fmt.Fprintf(&b, "Routes from %q to %q:\n", plan.FromQuery, plan.ToQuery)
 	if len(plan.Legs) == 0 {
-		b.WriteString("  (no single route connects these stops in this direction)\n")
+		fmt.Fprintf(&b, "No route found from %q to %q", plan.FromQuery, plan.ToQuery)
+		if plan.Source == "legacy" {
+			b.WriteString(" (no direct route; transfer planning unavailable)")
+		}
+		b.WriteString(".\n")
 		return writeString(w, b.String())
 	}
-	for _, leg := range plan.Legs {
-		fmt.Fprintf(&b, "\n%s %s → %s\n", transportLabel(leg.Transport), leg.RouteNum, leg.Direction)
-		fmt.Fprintf(&b, "  board:  %s\n", refLabel(leg.Board))
-		fmt.Fprintf(&b, "  alight: %s (%d stops)\n", refLabel(leg.Alight), leg.Hops)
-		if len(leg.Between) > 0 {
-			fmt.Fprintf(&b, "  via:    %s\n", joinRefs(leg.Between))
+
+	fmt.Fprintf(&b, "Route from %q to %q (%s):\n", plan.FromQuery, plan.ToQuery, transfersLabel(plan.Transfers))
+	for i, leg := range plan.Legs {
+		if i > 0 {
+			fmt.Fprintf(&b, "  → transfer at %s\n", refLabel(leg.Board))
 		}
+		fmt.Fprintf(&b, "  Leg %d: %s %s → %s\n", i+1, transportLabel(leg.Transport), leg.RouteNum, leg.Direction)
+		fmt.Fprintf(&b, "    board:  %s\n", refLabel(leg.Board))
+		fmt.Fprintf(&b, "    alight: %s (%d stops)\n", refLabel(leg.Alight), leg.Hops)
 	}
 	return writeString(w, b.String())
+}
+
+// transfersLabel describes a journey's transfer count for the text header.
+func transfersLabel(transfers int) string {
+	switch {
+	case transfers <= 0:
+		return "direct"
+	case transfers == 1:
+		return "1 transfer"
+	default:
+		return fmt.Sprintf("%d transfers", transfers)
+	}
 }
 
 // RenderDepartures writes upcoming departures as text or JSON.
@@ -125,15 +142,6 @@ func refLabel(r StopRef) string {
 		return r.Name
 	}
 	return "#" + r.ID
-}
-
-// joinRefs renders a comma-separated list of stop references.
-func joinRefs(refs []StopRef) string {
-	parts := make([]string, len(refs))
-	for i, r := range refs {
-		parts[i] = refLabel(r)
-	}
-	return strings.Join(parts, ", ")
 }
 
 func writeString(w io.Writer, s string) error {
