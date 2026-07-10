@@ -208,7 +208,7 @@ func (c *Client) retry(ctx context.Context, action string, op func() (*Run, erro
 		if attempt >= maxTransientRetries {
 			return nil, fmt.Errorf("exa agent: %s failed after %d transient errors: %w", action, attempt, stripTransient(err))
 		}
-		c.notice("notice: transient error %s (%v); retrying\n", action, err)
+		c.notice("transient error %s (%v); retrying", action, err)
 		if serr := sleep(ctx, c.pollEvery); serr != nil {
 			return nil, serr
 		}

@@ -181,7 +181,7 @@ func buildClient(cmd *cobra.Command, timeout time.Duration) (*Client, context.Co
 	client := NewClient(Options{
 		BaseURL: cfg.Get(envBaseURL),
 		Client:  httpx.New(),
-		Notice:  log.NoticeForCommand(cmd, "tallinn_transport"),
+		Notice:  log.NoticeForCommand(cmd, "tallinn_transport", "note"),
 	})
 	ctx, cancel := context.WithTimeout(cmd.Context(), effTimeout)
 	return client, ctx, cancel

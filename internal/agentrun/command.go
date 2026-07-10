@@ -79,7 +79,7 @@ func NewCommand() *cobra.Command {
 				APIKey:   cfg.Get(envExaKey),
 				Client:   httpx.New(),
 				Endpoint: cfg.Get(envExaAgentBaseURL),
-				Notice:   log.NoticeForCommand(cmd, "exa_agent_run"),
+				Notice:   log.NoticeForCommand(cmd, "exa_agent_run", "notice"),
 			})
 
 			// One deadline spans the create request and the whole poll loop.

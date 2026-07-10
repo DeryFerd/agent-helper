@@ -106,7 +106,7 @@ func newSearchCommand(spec commandSpec) *cobra.Command {
 				Client:       httpx.New(),
 				ExaBaseURL:   cfg.Get(envExaBaseURL),
 				BraveBaseURL: cfg.Get(envBraveBaseURL),
-				Notice:       log.NoticeForCommand(cmd, "web_search"),
+				Notice:       log.NoticeForCommand(cmd, "web_search", "notice"),
 			})
 			if err != nil {
 				return err

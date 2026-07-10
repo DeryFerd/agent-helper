@@ -174,7 +174,7 @@ func (c *Client) PlanRoute(ctx context.Context, from, to string, maxTransfers in
 		}
 		return plan, nil
 	} else {
-		c.notice("note: GTFS route planning unavailable (%v); using legacy routes.txt\n", err)
+		c.notice("GTFS route planning unavailable (%v); using legacy routes.txt", err)
 	}
 
 	routes, err := c.Routes(ctx)
