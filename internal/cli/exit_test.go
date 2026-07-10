@@ -65,3 +65,20 @@ func TestRootCommand_RegistersWebSearch(t *testing.T) {
 		t.Error("web_search command not registered on root")
 	}
 }
+
+// TestRootCommand_HasVerboseFlag verifies the --verbose/-v persistent flag
+// is registered on the root command. The flag is read at RunE time by each
+// module to switch its notice sink into JSON-record mode.
+func TestRootCommand_HasVerboseFlag(t *testing.T) {
+	root := NewRootCommand()
+	f := root.PersistentFlags().Lookup("verbose")
+	if f == nil {
+		t.Fatal("verbose flag not registered on root")
+	}
+	if f.Shorthand != "v" {
+		t.Errorf("verbose shorthand = %q, want \"v\"", f.Shorthand)
+	}
+	if f.DefValue != "false" {
+		t.Errorf("verbose default = %q, want \"false\"", f.DefValue)
+	}
+}

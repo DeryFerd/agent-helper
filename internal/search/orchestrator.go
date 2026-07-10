@@ -100,7 +100,7 @@ func (o *Orchestrator) Search(ctx context.Context, q Query) (*Response, error) {
 		}
 		if i+1 < len(o.providers) {
 			next := o.providers[i+1]
-			o.notice("notice: %s unavailable (%s); falling back to %s\n", p.Name(), fallbackReason(err), next.Name())
+			o.notice("%s unavailable (%s); falling back to %s", p.Name(), fallbackReason(err), next.Name())
 			continue
 		}
 		// Fallback-worthy error but no provider left.

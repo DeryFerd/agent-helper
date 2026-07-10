@@ -13,6 +13,7 @@ import (
 	"github.com/bepitulaz/agent-helper/internal/clierr"
 	"github.com/bepitulaz/agent-helper/internal/config"
 	"github.com/bepitulaz/agent-helper/internal/httpx"
+	"github.com/bepitulaz/agent-helper/internal/log"
 )
 
 // defaultRunTimeout bounds one exa_agent_run invocation (create + polling). Agent
@@ -78,9 +79,7 @@ func NewCommand() *cobra.Command {
 				APIKey:   cfg.Get(envExaKey),
 				Client:   httpx.New(),
 				Endpoint: cfg.Get(envExaAgentBaseURL),
-				Notice: func(format string, a ...any) {
-					fmt.Fprintf(cmd.ErrOrStderr(), format, a...)
-				},
+				Notice:   log.NoticeForCommand(cmd, "exa_agent_run", "notice"),
 			})
 
 			// One deadline spans the create request and the whole poll loop.

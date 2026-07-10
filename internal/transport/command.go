@@ -11,6 +11,7 @@ import (
 	"github.com/bepitulaz/agent-helper/internal/clierr"
 	"github.com/bepitulaz/agent-helper/internal/config"
 	"github.com/bepitulaz/agent-helper/internal/httpx"
+	"github.com/bepitulaz/agent-helper/internal/log"
 )
 
 // NewCommand returns the `tallinn_transport` module command: a parent that groups
@@ -180,9 +181,7 @@ func buildClient(cmd *cobra.Command, timeout time.Duration) (*Client, context.Co
 	client := NewClient(Options{
 		BaseURL: cfg.Get(envBaseURL),
 		Client:  httpx.New(),
-		Notice: func(format string, a ...any) {
-			fmt.Fprintf(cmd.ErrOrStderr(), format, a...)
-		},
+		Notice:  log.NoticeForCommand(cmd, "tallinn_transport", "note"),
 	})
 	ctx, cancel := context.WithTimeout(cmd.Context(), effTimeout)
 	return client, ctx, cancel

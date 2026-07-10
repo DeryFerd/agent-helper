@@ -26,11 +26,11 @@ import (
 
 // GTFS caching and download bounds.
 const (
-	gtfsCacheDir    = "agent-helper"           // subdirectory under os.UserCacheDir()
-	gtfsCacheName   = "gtfs_estonia.zip"        // cached archive filename
-	gtfsCacheMaxAge = 24 * time.Hour            // re-download when the cache is older
-	gtfsMaxBytes    = 200 << 20                 // hard cap on a download (safety guard)
-	gtfsUserAgent   = "agent-helper/1.0"        // Cloudflare in front of the feed wants this
+	gtfsCacheDir    = "agent-helper"     // subdirectory under os.UserCacheDir()
+	gtfsCacheName   = "gtfs_estonia.zip" // cached archive filename
+	gtfsCacheMaxAge = 24 * time.Hour     // re-download when the cache is older
+	gtfsMaxBytes    = 200 << 20          // hard cap on a download (safety guard)
+	gtfsUserAgent   = "agent-helper/1.0" // Cloudflare in front of the feed wants this
 )
 
 // GTFS member filenames read from the archive.
@@ -126,7 +126,7 @@ func (c *Client) ensureGTFS(ctx context.Context) (string, error) {
 	}
 	if err := c.downloadGTFS(ctx, path); err != nil {
 		if fi, statErr := os.Stat(path); statErr == nil && fi.Size() > 0 {
-			c.notice("note: GTFS refresh failed (%v); using cached copy\n", err)
+			c.notice("GTFS refresh failed (%v); using cached copy", err)
 			return path, nil
 		}
 		return "", err

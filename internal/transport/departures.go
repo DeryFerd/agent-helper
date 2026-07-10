@@ -64,10 +64,10 @@ func (c *Client) StopDepartures(ctx context.Context, query, timeOverride string,
 		return view, nil // no matching stop with a usable SIRI id
 	}
 	if len(matches) > 1 {
-		c.notice("note: %d stops match %q; showing departures for %q\n", len(matches), query, chosen.Name)
+		c.notice("%d stops match %q; showing departures for %q", len(matches), query, chosen.Name)
 	}
 	if fellBack {
-		c.notice("note: no SIRI id for %q; using nearby stop %q\n", query, chosen.Name)
+		c.notice("no SIRI id for %q; using nearby stop %q", query, chosen.Name)
 	}
 	view.Stop = chosen
 
