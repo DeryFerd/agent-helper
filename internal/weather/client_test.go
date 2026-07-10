@@ -226,3 +226,114 @@ func TestResolveLocationByName(t *testing.T) {
 		t.Error("found = true for a non-matching name, want false")
 	}
 }
+
+func TestGetRetries429(t *testing.T) {
+	attempt := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempt++
+		if attempt <= 2 {
+			http.Error(w, "rate limited", http.StatusTooManyRequests)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, geocodeTallinn)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{GeocodeURL: srv.URL})
+
+	loc, err := c.Geocode(testCtx(t), "Tallinn")
+	if err != nil {
+		t.Fatalf("Geocode with 429 retries: %v", err)
+	}
+	if loc == nil || loc.Name != "Tallinn" {
+		t.Errorf("Geocode returned %+v, want Tallinn", loc)
+	}
+	if attempt != 3 {
+		t.Errorf("attempt count = %d, want 3 (2 failures + 1 success)", attempt)
+	}
+}
+
+func TestGetRetries5xx(t *testing.T) {
+	attempt := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempt++
+		if attempt == 1 {
+			http.Error(w, "server error", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, geocodeTallinn)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{GeocodeURL: srv.URL})
+
+	loc, err := c.Geocode(testCtx(t), "Tallinn")
+	if err != nil {
+		t.Fatalf("Geocode with 5xx retry: %v", err)
+	}
+	if loc == nil || loc.Name != "Tallinn" {
+		t.Errorf("Geocode returned %+v, want Tallinn", loc)
+	}
+	if attempt != 2 {
+		t.Errorf("attempt count = %d, want 2 (1 failure + 1 success)", attempt)
+	}
+}
+
+func TestGetExhaustsRetries(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "persistent failure", http.StatusTooManyRequests)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{GeocodeURL: srv.URL})
+
+	// Use longer timeout for retry test (needs ~14s for 3 retries with backoff)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	_, err := c.Geocode(ctx, "anywhere")
+	if err == nil {
+		t.Fatal("Geocode with persistent 429: expected error, got nil")
+	}
+	if !strings.Contains(err.Error(), "failed after") || !strings.Contains(err.Error(), "attempts") {
+		t.Errorf("error = %v, want 'failed after N attempts'", err)
+	}
+}
+
+func TestGetNon429Non5xxNotRetried(t *testing.T) {
+	attempt := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempt++
+		http.Error(w, "bad request", http.StatusBadRequest)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{GeocodeURL: srv.URL})
+
+	_, err := c.Geocode(testCtx(t), "test")
+	if err == nil {
+		t.Fatal("Geocode against HTTP 400: expected error, got nil")
+	}
+	if attempt != 1 {
+		t.Errorf("attempt count = %d, want 1 (400 should not be retried)", attempt)
+	}
+}
+
+func TestIsTransient(t *testing.T) {
+	tests := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"context canceled", context.Canceled, false},
+		{"context deadline", context.DeadlineExceeded, false},
+		{"network error", io.EOF, true},
+		{"generic error", io.ErrUnexpectedEOF, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := isTransient(tt.err); got != tt.want {
+				t.Errorf("isTransient(%v) = %v, want %v", tt.err, got, tt.want)
+			}
+		})
+	}
+}
