@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -28,42 +29,55 @@ func TestDecodeJSON_AllowsSmallPayload(t *testing.T) {
 // rejected, even when the raw bytes fit under MaxResponseBytes. The cap is on
 // decoded size so a hostile provider returning one huge valid JSON object
 // cannot force the agent to allocate the full decoded form.
+//
+// To genuinely exercise the decoded-byte branch (not the raw-byte cap), the
+// payload's raw size is asserted to be strictly under MaxResponseBytes while
+// the single string field's decoded length exceeds MaxDecodedBytes.
 func TestDecodeJSON_RejectsDecodedSizeOverCap(t *testing.T) {
-	// Build a JSON document with one string field of length > MaxDecodedBytes.
-	// Raw bytes are well under MaxResponseBytes; the only way the previous
-	// implementation could have caught it was the (missing) decoded-size cap.
-	big := strings.Repeat("a", MaxDecodedBytes+1)
-	doc := `{"results":[{"title":"` + big + `"}]}`
+	const fillLen = 6 << 20 // 6 MiB, comfortably between MaxDecodedBytes (5 MiB) and MaxResponseBytes (10 MiB)
+	if fillLen <= MaxDecodedBytes {
+		t.Fatalf("test invariant: fillLen=%d must exceed MaxDecodedBytes=%d", fillLen, MaxDecodedBytes)
+	}
+	if fillLen >= MaxResponseBytes {
+		t.Fatalf("test invariant: fillLen=%d must be under MaxResponseBytes=%d", fillLen, MaxResponseBytes)
+	}
+	fill := strings.Repeat("a", fillLen)
+	doc := `{"title":"` + fill + `"}`
+	if int64(len(doc)) >= MaxResponseBytes {
+		t.Fatalf("test invariant: raw doc size %d must be under MaxResponseBytes=%d", len(doc), MaxResponseBytes)
+	}
+
 	in := strings.NewReader(doc)
 	var out struct {
-		Results []struct {
-			Title string `json:"title"`
-		} `json:"results"`
+		Title string `json:"title"`
 	}
 	err := DecodeJSON(in, &out)
 	if err == nil {
-		t.Fatalf("DecodeJSON accepted %d-byte decoded string; want MaxDecodedBytesError", len(big))
+		t.Fatalf("DecodeJSON accepted %d-byte decoded string; want MaxDecodedBytesError", fillLen)
 	}
-	var max *MaxDecodedBytesError
-	if !errors.As(err, &max) {
+	var decErr *MaxDecodedBytesError
+	if !errors.As(err, &decErr) {
 		t.Errorf("error = %v (%T); want MaxDecodedBytesError", err, err)
 	}
 }
 
-// TestDecodeJSON_RejectsArrayOverItemCap verifies the item-count backstop: a
-// JSON document with many small objects can also blow up downstream consumers
-// (the agent) without hitting the byte cap. MaxDecodedItems bounds the count.
-func TestDecodeJSON_RejectsArrayOverItemCap(t *testing.T) {
-	// Build a JSON array of (MaxDecodedItems+1) small objects. Each is <100
-	// bytes so the byte cap never fires; only the item-count cap rejects.
+// TestDecodeJSON_RejectsArrayOverTokenCap verifies the token-count backstop:
+// a JSON document with many small objects can also blow up downstream
+// consumers (the agent) without hitting the byte cap. MaxDecodedTokens bounds
+// the count. Each `{"k":<i>}` object contributes ~4 tokens (`, `{` `"k"` `:` `i` `}`)
+// so the cap trips at ~MaxDecodedTokens/4 objects for this shape; we size the
+// payload above that to force the cap.
+func TestDecodeJSON_RejectsArrayOverTokenCap(t *testing.T) {
+	const n = 50000 // comfortably above MaxDecodedTokens for the {"k":i} shape
 	var sb strings.Builder
+	sb.Grow(n * 12)
 	sb.WriteString(`[`)
-	for i := 0; i < MaxDecodedItems+1; i++ {
+	for i := 0; i < n; i++ {
 		if i > 0 {
 			sb.WriteString(`,`)
 		}
 		sb.WriteString(`{"k":`)
-		sb.WriteString(itoa(i))
+		sb.WriteString(strconv.Itoa(i))
 		sb.WriteString(`}`)
 	}
 	sb.WriteString(`]`)
@@ -72,26 +86,19 @@ func TestDecodeJSON_RejectsArrayOverItemCap(t *testing.T) {
 	var out []map[string]int
 	err := DecodeJSON(in, &out)
 	if err == nil {
-		t.Fatalf("DecodeJSON accepted %d items; want MaxDecodedItemsError", MaxDecodedItems+1)
+		t.Fatalf("DecodeJSON accepted %d items; want MaxDecodedBytesError", n)
 	}
-	var max *MaxDecodedBytesError
-	if !errors.As(err, &max) {
+	var decErr *MaxDecodedBytesError
+	if !errors.As(err, &decErr) {
 		t.Errorf("error = %v (%T); want MaxDecodedBytesError", err, err)
 	}
 }
 
 // TestDecodeJSON_RejectsWhenRawExceedsResponseCap verifies that the existing
-// raw-byte limit is still enforced (delegated to io.LimitReader inside the
-// helper). A 100 MiB JSON document must not be read in full even if its
-// decoded form would be small.
+// raw-byte limit is still enforced. A raw payload over MaxResponseBytes is
+// rejected as a transient error (the connection may have dropped mid-stream)
+// via a separate MaxResponseBytesError so callers can retry it.
 func TestDecodeJSON_RejectsWhenRawExceedsResponseCap(t *testing.T) {
-	// Build a payload whose raw size exceeds MaxResponseBytes. We can't
-	// allocate the full 100 MiB in a test, so use a streaming reader.
-	// The simple way: a reader that reports 100 MiB available, but we only
-	// feed enough to trip the limit-reader boundary. Easier: just verify
-	// the helper uses MaxResponseBytes by passing a payload larger than
-	// the cap. The helper should return a JSON decode error or EOF before
-	// it can finish.
 	huge := strings.Repeat("a", MaxResponseBytes+1)
 	doc := `{"v":"` + huge + `"}`
 	in := strings.NewReader(doc)
@@ -100,18 +107,14 @@ func TestDecodeJSON_RejectsWhenRawExceedsResponseCap(t *testing.T) {
 	if err == nil {
 		t.Fatalf("DecodeJSON accepted %d-byte raw payload; want error", len(doc))
 	}
-}
-
-// itoa is a tiny helper that avoids importing strconv in the test file alone
-// (keeps the test dependencies minimal and the data-builder loop obvious).
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
+	var rawErr *MaxResponseBytesError
+	if !errors.As(err, &rawErr) {
+		t.Errorf("error = %v (%T); want MaxResponseBytesError", err, err)
 	}
-	var b []byte
-	for n > 0 {
-		b = append([]byte{byte('0' + n%10)}, b...)
-		n /= 10
+	// Raw overflow must NOT be a MaxDecodedBytesError: the decoded
+	// caps are non-retriable, but raw overflow is.
+	var decErr *MaxDecodedBytesError
+	if errors.As(err, &decErr) {
+		t.Errorf("raw overflow should not also satisfy MaxDecodedBytesError; got %v", err)
 	}
-	return string(b)
 }

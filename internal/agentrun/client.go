@@ -294,15 +294,25 @@ func (c *Client) do(req *http.Request, action string) (*Run, error) {
 
 	var run Run
 	if err := httpx.DecodeJSON(resp.Body, &run); err != nil {
-		// A truncated/garbled body (mid-stream connection drop) is transient, like a
-		// pre-body network error — worth retrying rather than aborting a paid run.
-		// A MaxDecodedBytesError, by contrast, means the upstream is hostile or
-		// broken in a way more requests will not fix — surface it bare.
-		var max *httpx.MaxDecodedBytesError
-		if !errors.As(err, &max) {
-			return nil, &transientError{err: fmt.Errorf("exa agent: decoding %s response: %w", action, err)}
+		// httpx.DecodeJSON distinguishes three failure modes:
+		//   - A raw-byte overflow (MaxResponseBytesError) is treated as
+		//     transient, like a pre-body network error: the connection
+		//     may have dropped mid-stream and the next attempt may
+		//     succeed. Wrapping it as transientError lets the retry
+		//     loop kick in.
+		//   - A decoded overflow (MaxDecodedBytesError) means the
+		//     upstream is hostile or broken in a way more requests
+		//     will not fix. Surface it bare so it is non-retriable.
+		//   - Any other error (truncated/malformed JSON, a
+		//     body-decoding error from json.Unmarshal) is treated as
+		//     transient: a truncated body looks the same as a
+		//     mid-stream connection drop and the next attempt may
+		//     succeed.
+		var decErr *httpx.MaxDecodedBytesError
+		if errors.As(err, &decErr) {
+			return nil, fmt.Errorf("exa agent: decoding %s response: %w", action, err)
 		}
-		return nil, fmt.Errorf("exa agent: decoding %s response: %w", action, err)
+		return nil, &transientError{err: fmt.Errorf("exa agent: decoding %s response: %w", action, err)}
 	}
 	return &run, nil
 }
