@@ -57,7 +57,7 @@ func (gd *gtfsData) plan(origin, dest map[string]bool, maxTransfers int) []planL
 					continue
 				}
 				for j := board + 1; j < len(p.stops); j++ {
-					u := gd.stationOf[p.stops[j]]
+					u := p.stationKeys[j]
 					leg := planLeg{pattern: pi, board: board, alight: j}
 					if dest[u] {
 						cand := appendLeg(it.legs, leg)

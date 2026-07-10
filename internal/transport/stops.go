@@ -7,11 +7,13 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/bepitulaz/agent-helper/internal/httpx"
 )
@@ -24,6 +26,16 @@ const (
 	pathStops      = "/data/stops.txt"
 	pathRoutes     = "/data/routes.txt"
 	pathDepartures = "/siri-stop-departures.php?stopid="
+)
+
+// Disk cache for the small static files (stops.txt ~200KB, routes.txt ~350KB).
+// They change rarely, but without a disk cache every invocation pays one or
+// two extra HTTP round-trips (~0.1–0.3s each) to re-fetch them; live
+// departures are never cached.
+const (
+	staticCacheMaxAge = 6 * time.Hour
+	cacheNameStops    = "tallinn_stops.txt"
+	cacheNameRoutes   = "tallinn_routes.txt"
 )
 
 // bom is the UTF-8 byte-order mark that prefixes the stops and routes files.
@@ -114,17 +126,73 @@ func (c *Client) get(ctx context.Context, path string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("tallinn transport: GET %s: unexpected HTTP %d", path, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, httpx.MaxResponseBytes))
+	data, err := httpx.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("tallinn transport: reading response: %w", err)
 	}
 	return data, nil
 }
 
+// getStatic returns the body of baseURL+path, serving it from the on-disk
+// cache when fresh and falling back to a stale copy when the fetch fails.
+// The cache engages only for the default base URL: an override (tests,
+// proxies) must never read bytes cached from a different server, and the
+// canonical data stays keyed by one name.
+func (c *Client) getStatic(ctx context.Context, path, cacheName string) ([]byte, error) {
+	if c.baseURL != defaultBaseURL {
+		return c.get(ctx, path)
+	}
+	cachePath, err := cacheFilePath(cacheName)
+	if err != nil {
+		return c.get(ctx, path) // no usable per-user cache dir
+	}
+	if fi, statErr := os.Stat(cachePath); statErr == nil && fi.Size() > 0 &&
+		nowFunc().Sub(fi.ModTime()) < staticCacheMaxAge {
+		if data, readErr := os.ReadFile(cachePath); readErr == nil {
+			return data, nil
+		}
+	}
+	data, err := c.get(ctx, path)
+	if err != nil {
+		if stale, readErr := os.ReadFile(cachePath); readErr == nil && len(stale) > 0 {
+			c.notice("fetch of %s failed (%v); using cached copy", path, err)
+			return stale, nil
+		}
+		return nil, err
+	}
+	if err := writeFileAtomic(cachePath, data); err != nil {
+		c.notice("could not cache %s (%v)", path, err)
+	}
+	return data, nil
+}
+
+// writeFileAtomic writes data via a random temp file plus rename, so a
+// concurrent invocation never observes (or contributes to) a partial file.
+func writeFileAtomic(path string, data []byte) error {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(data)
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		os.Remove(tmp)
+		return werr
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 // Stops returns the parsed stops database, fetching and caching it on first call.
 func (c *Client) Stops(ctx context.Context) ([]Stop, error) {
 	c.stopsOnce.Do(func() {
-		data, err := c.get(ctx, pathStops)
+		data, err := c.getStatic(ctx, pathStops, cacheNameStops)
 		if err != nil {
 			c.stopsErr = err
 			return
@@ -234,14 +302,22 @@ func idSet(stops []Stop) map[string]bool {
 
 // --- shared parsing helpers ---
 
-// splitLines strips the BOM and splits data into trimmed, non-empty lines.
+// splitLines strips the BOM and splits data into trimmed, non-empty lines. It
+// slices line-by-line rather than converting the whole body to one string, so
+// the full file is never duplicated in memory.
 func splitLines(data []byte) []string {
 	data = bytes.TrimPrefix(data, bom)
-	raw := strings.Split(string(data), "\n")
-	out := make([]string, 0, len(raw))
-	for _, ln := range raw {
-		if ln = strings.TrimRight(ln, "\r"); ln != "" {
-			out = append(out, ln)
+	out := make([]string, 0, 256)
+	for len(data) > 0 {
+		var ln []byte
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			ln, data = data[:i], data[i+1:]
+		} else {
+			ln, data = data, nil
+		}
+		ln = bytes.TrimRight(ln, "\r")
+		if len(ln) > 0 {
+			out = append(out, string(ln))
 		}
 	}
 	return out

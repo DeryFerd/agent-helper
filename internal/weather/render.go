@@ -25,7 +25,7 @@ func RenderCurrent(w io.Writer, view *CurrentView, asJSON bool) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Current weather — %s\n", locationLabel(view.Location))
 	fmt.Fprintf(&b, "Coordinates: %s\n", coordLabel(view.Location))
-	fmt.Fprintf(&b, "As of: %s (%s)\n\n", view.Time, dayNight(view.IsDay))
+	fmt.Fprintf(&b, "As of: %s (%s)\n\n", output.Line(view.Time), dayNight(view.IsDay))
 
 	temp := view.Units.Temperature
 	fmt.Fprintf(&b, "  Condition:     %s\n", view.Condition)
@@ -50,7 +50,7 @@ func RenderForecast(w io.Writer, view *ForecastView, asJSON bool) error {
 	temp := view.Units.Temperature
 	for _, d := range view.Days {
 		fmt.Fprintf(&b, "  %s  %-22s %-15s precip %s   wind ≤ %s\n",
-			d.Date, d.Condition, tempRange(d.TempMin, d.TempMax, temp),
+			output.Line(d.Date), d.Condition, tempRange(d.TempMin, d.TempMax, temp),
 			valueUnit(d.Precipitation, view.Units.Precipitation),
 			valueUnit(d.WindMax, view.Units.WindSpeed))
 	}
@@ -59,10 +59,11 @@ func RenderForecast(w io.Writer, view *ForecastView, asJSON bool) error {
 
 // locationLabel joins the non-empty name parts, e.g. "Tallinn, Harju, Estonia".
 // With only coordinates (no geocoded name) it falls back to the coordinate pair.
+// The parts are geocoder-supplied, so they are sanitized for text output.
 func locationLabel(loc Location) string {
 	parts := make([]string, 0, 3)
 	for _, p := range []string{loc.Name, loc.Admin1, loc.Country} {
-		if p = strings.TrimSpace(p); p != "" {
+		if p = output.Line(p); p != "" {
 			parts = append(parts, p)
 		}
 	}
@@ -75,8 +76,8 @@ func locationLabel(loc Location) string {
 // coordLabel renders the coordinates plus timezone when known.
 func coordLabel(loc Location) string {
 	s := fmt.Sprintf("%.4f, %.4f", loc.Lat, loc.Lon)
-	if loc.Timezone != "" {
-		s += " · " + loc.Timezone
+	if tz := output.Line(loc.Timezone); tz != "" {
+		s += " · " + tz
 	}
 	return s
 }
@@ -84,7 +85,7 @@ func coordLabel(loc Location) string {
 // valueUnit formats a number with its unit label, e.g. "18.2 °C". A missing unit
 // prints just the number.
 func valueUnit(v float64, unit string) string {
-	if unit == "" {
+	if unit = output.Line(unit); unit == "" {
 		return fmt.Sprintf("%.1f", v)
 	}
 	return fmt.Sprintf("%.1f %s", v, unit)
@@ -93,7 +94,7 @@ func valueUnit(v float64, unit string) string {
 // tempRange formats a min–max temperature pair with its unit, e.g. "12.6–23.8 °C".
 // A missing unit (Open-Meteo always populates it) prints just the numbers.
 func tempRange(min, max float64, unit string) string {
-	if unit == "" {
+	if unit = output.Line(unit); unit == "" {
 		return fmt.Sprintf("%.1f–%.1f", min, max)
 	}
 	return fmt.Sprintf("%.1f–%.1f %s", min, max, unit)

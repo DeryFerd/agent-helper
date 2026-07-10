@@ -42,6 +42,30 @@ const (
 	fCalendar  = "calendar.txt"
 )
 
+// Decompressed-size caps per archive member. gtfsMaxBytes limits only the
+// compressed download; deflate can expand ~1000:1, so without these a hostile
+// feed could balloon a 200 MB zip into hundreds of GB of CSV (either as one
+// giant record — encoding/csv buffers a full record in memory — or as endless
+// rows). Caps are ~2× the real feed's decompressed sizes (stop_times.txt is
+// ~250 MB, trips.txt ~22 MB, stops.txt ~2 MB).
+var gtfsMemberMaxBytes = map[string]int64{
+	fRoutes:    16 << 20,
+	fStops:     64 << 20,
+	fTrips:     128 << 20,
+	fStopTimes: 512 << 20,
+	fCalendar:  16 << 20,
+}
+
+// Retained-row caps. The member byte caps bound what is read; these bound what
+// is kept, since a hostile feed can make every row match the TLT filters (the
+// route_id prefix is attacker-chosen). Real numbers: ~35k stops, ~20k TLT
+// trips, ~600k retained stop_time rows.
+const (
+	gtfsMaxStops        = 500_000
+	gtfsMaxTrips        = 500_000
+	gtfsMaxStopTimeRows = 5_000_000
+)
+
 // nowFunc yields the current time; overridable in tests so calendar "runs today"
 // checks are deterministic.
 var nowFunc = time.Now
@@ -74,6 +98,7 @@ type pattern struct {
 	transport    string
 	headsign     string
 	stops        []string       // ordered GTFS stop_ids
+	stationKeys  []string       // station key per stop, parallel to stops
 	stationIndex map[string]int // station key -> earliest index in stops
 }
 
@@ -97,12 +122,45 @@ func (c *Client) gtfsData(ctx context.Context) (*gtfsData, error) {
 	return c.gtfs, c.gtfsErr
 }
 
-// loadGTFS ensures the archive is cached, then parses it.
+// loadGTFS ensures the archive is cached, then loads the parsed graph — from
+// the derived-graph cache when it matches the archive and service day, else
+// by parsing the zip (and refreshing the graph cache). An archive that fails
+// to parse is deleted: leaving it would poison planning until the cache
+// expired, since freshness is judged by mtime alone. Context cancellation
+// mid-parse is not the archive's fault and keeps the cache.
 func (c *Client) loadGTFS(ctx context.Context) (*gtfsData, error) {
 	path, err := c.ensureGTFS(ctx)
 	if err != nil {
 		return nil, err
 	}
+
+	graphPath, graphPathErr := cacheFilePath(graphCacheName)
+	key, keyErr := graphKeyFor(path)
+	cacheUsable := graphPathErr == nil && keyErr == nil
+	if cacheUsable {
+		if gd := loadGraphCache(graphPath, key); gd != nil {
+			return gd, nil
+		}
+	}
+
+	gd, err := parseGTFSFile(ctx, path)
+	if err != nil {
+		if ctx.Err() == nil {
+			os.Remove(path)
+			c.notice("discarded unusable GTFS cache (%v)", err)
+		}
+		return nil, err
+	}
+	if cacheUsable {
+		if err := saveGraphCache(graphPath, key, gd); err != nil {
+			c.notice("could not persist parsed GTFS graph (%v)", err)
+		}
+	}
+	return gd, nil
+}
+
+// parseGTFSFile opens the cached archive and parses it.
+func parseGTFSFile(ctx context.Context, path string) (*gtfsData, error) {
 	zr, err := zip.OpenReader(path)
 	if err != nil {
 		return nil, fmt.Errorf("gtfs: opening %s: %w", path, err)
@@ -134,17 +192,26 @@ func (c *Client) ensureGTFS(ctx context.Context) (string, error) {
 	return path, nil
 }
 
-// gtfsCachePath is the on-disk archive location, creating the cache directory.
-func gtfsCachePath() (string, error) {
+// cacheFilePath is the on-disk location for a named cache file, creating the
+// cache directory (0700 — it may hold data derived per user). There is
+// deliberately no fallback to os.TempDir(): a world-shared, predictable path
+// would let another local user pre-plant files or symlinks. When no user cache
+// dir exists (e.g. cron without $HOME) callers proceed uncached instead.
+func cacheFilePath(name string) (string, error) {
 	base, err := os.UserCacheDir()
 	if err != nil || base == "" {
-		base = os.TempDir()
+		return "", fmt.Errorf("transport cache: no user cache directory (set $HOME or $XDG_CACHE_HOME)")
 	}
 	dir := filepath.Join(base, gtfsCacheDir)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", fmt.Errorf("gtfs: creating cache dir: %w", err)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("transport cache: creating cache dir: %w", err)
 	}
-	return filepath.Join(dir, gtfsCacheName), nil
+	return filepath.Join(dir, name), nil
+}
+
+// gtfsCachePath is the on-disk archive location.
+func gtfsCachePath() (string, error) {
+	return cacheFilePath(gtfsCacheName)
 }
 
 // downloadGTFS streams the archive to a temp file and atomically renames it into
@@ -165,12 +232,20 @@ func (c *Client) downloadGTFS(ctx context.Context, path string) error {
 		return fmt.Errorf("gtfs: GET %s: unexpected HTTP %d", c.gtfsURL, resp.StatusCode)
 	}
 
-	tmp := path + ".tmp"
-	f, err := os.Create(tmp)
+	// A random temp name (vs a fixed path+".tmp") keeps concurrent CLI
+	// invocations from interleaving writes into the same file, and defuses a
+	// pre-planted symlink at a predictable name.
+	f, err := os.CreateTemp(filepath.Dir(path), gtfsCacheName+".*.tmp")
 	if err != nil {
 		return fmt.Errorf("gtfs: creating cache file: %w", err)
 	}
-	_, copyErr := io.Copy(f, io.LimitReader(resp.Body, gtfsMaxBytes))
+	tmp := f.Name()
+	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, gtfsMaxBytes+1))
+	if copyErr == nil && n > gtfsMaxBytes {
+		// Erroring beats silently truncating: a cut-off zip would be renamed
+		// into place and poison the cache until it expires.
+		copyErr = fmt.Errorf("download exceeds %d-byte cap", int64(gtfsMaxBytes))
+	}
 	closeErr := f.Close()
 	if copyErr != nil {
 		os.Remove(tmp)
@@ -228,16 +303,17 @@ func parseGTFS(ctx context.Context, zr *zip.Reader) (*gtfsData, error) {
 // parseGTFSRoutes reads routes.txt, keeping only TLT lines.
 func parseGTFSRoutes(zr *zip.Reader) (map[string]*gtfsRoute, error) {
 	routes := make(map[string]*gtfsRoute)
-	err := forEachCSVRow(zr, fRoutes, false, func(r csvRow) error {
-		id := r.get("route_id")
-		if !isTLTRoute(id, r.get("agency_id")) {
+	cols := []string{"route_id", "agency_id", "route_type", "route_short_name", "route_long_name"}
+	err := forEachCSVRow(zr, fRoutes, false, cols, func(v []string) error {
+		id := v[0]
+		if !isTLTRoute(id, v[1]) {
 			return nil
 		}
-		rt := atoi(r.get("route_type"))
+		rt := atoi(v[2])
 		routes[id] = &gtfsRoute{
 			id:        id,
-			shortName: r.get("route_short_name"),
-			longName:  r.get("route_long_name"),
+			shortName: v[3],
+			longName:  v[4],
 			routeType: rt,
 			transport: transportFor(id, rt),
 		}
@@ -261,17 +337,18 @@ func parseGTFSCalendar(zr *zip.Reader) (map[string]bool, error) {
 	days := [8]string{"", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"}
 
 	active := make(map[string]bool)
-	err := forEachCSVRow(zr, fCalendar, true, func(r csvRow) error {
-		if r.get(days[isoWeekday]) != "1" {
+	cols := []string{days[isoWeekday], "start_date", "end_date", "service_id"}
+	err := forEachCSVRow(zr, fCalendar, true, cols, func(v []string) error {
+		if v[0] != "1" {
 			return nil
 		}
-		if start := r.get("start_date"); start != "" && today < start {
+		if start := v[1]; start != "" && today < start {
 			return nil
 		}
-		if end := r.get("end_date"); end != "" && today > end {
+		if end := v[2]; end != "" && today > end {
 			return nil
 		}
-		if sid := r.get("service_id"); sid != "" {
+		if sid := v[3]; sid != "" {
 			active[sid] = true
 		}
 		return nil
@@ -289,28 +366,44 @@ type tripInfo struct {
 	active   bool // service runs today
 }
 
-// parseGTFSTrips reads trips.txt, keeping trips of TLT routes and flagging those
-// whose service runs today.
+// parseGTFSTrips reads trips.txt, keeping trips of TLT routes. Trips whose
+// service does not run today are dropped here — before the far more expensive
+// stop_times scan — unless nothing at all is active (a stale calendar), in
+// which case every trip is kept so planning still works.
 func parseGTFSTrips(zr *zip.Reader, routes map[string]*gtfsRoute, activeSvc map[string]bool) (map[string]tripInfo, error) {
 	trips := make(map[string]tripInfo)
-	err := forEachCSVRow(zr, fTrips, false, func(r csvRow) error {
-		rid := r.get("route_id")
+	anyActive := false
+	cols := []string{"route_id", "trip_id", "trip_headsign", "service_id"}
+	err := forEachCSVRow(zr, fTrips, false, cols, func(v []string) error {
+		rid := v[0]
 		if _, ok := routes[rid]; !ok {
 			return nil // not a TLT route
 		}
-		tid := r.get("trip_id")
+		tid := v[1]
 		if tid == "" {
 			return nil
 		}
+		if len(trips) >= gtfsMaxTrips {
+			return fmt.Errorf("more than %d TLT trips (feed hostile or broken)", gtfsMaxTrips)
+		}
+		active := activeSvc[v[3]]
+		anyActive = anyActive || active
 		trips[tid] = tripInfo{
 			routeID:  rid,
-			headsign: r.get("trip_headsign"),
-			active:   activeSvc[r.get("service_id")],
+			headsign: v[2],
+			active:   active,
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("gtfs: parsing trips: %w", err)
+	}
+	if anyActive {
+		for tid, t := range trips {
+			if !t.active {
+				delete(trips, tid)
+			}
+		}
 	}
 	return trips, nil
 }
@@ -318,20 +411,24 @@ func parseGTFSTrips(zr *zip.Reader, routes map[string]*gtfsRoute, activeSvc map[
 // parseGTFSStops reads all of stops.txt (small relative to the feed) so every
 // stop_id referenced by stop_times resolves, and indexes stops by stop_code.
 func parseGTFSStops(zr *zip.Reader) (map[string]*gtfsStop, map[string][]string, error) {
-	stops := make(map[string]*gtfsStop)
-	codeIndex := make(map[string][]string)
-	err := forEachCSVRow(zr, fStops, false, func(r csvRow) error {
-		id := r.get("stop_id")
+	stops := make(map[string]*gtfsStop, 1<<15) // the real feed has ~35k stops
+	codeIndex := make(map[string][]string, 1<<15)
+	cols := []string{"stop_id", "stop_code", "stop_name", "stop_lat", "stop_lon"}
+	err := forEachCSVRow(zr, fStops, false, cols, func(v []string) error {
+		id := v[0]
 		if id == "" {
 			return nil
 		}
-		code := r.get("stop_code")
+		if len(stops) >= gtfsMaxStops {
+			return fmt.Errorf("more than %d stops (feed hostile or broken)", gtfsMaxStops)
+		}
+		code := v[1]
 		stops[id] = &gtfsStop{
 			id:   id,
 			code: code,
-			name: r.get("stop_name"),
-			lat:  parseFloat(r.get("stop_lat")),
-			lng:  parseFloat(r.get("stop_lon")),
+			name: v[2],
+			lat:  parseFloat(v[3]),
+			lng:  parseFloat(v[4]),
 		}
 		if code != "" {
 			codeIndex[code] = append(codeIndex[code], id)
@@ -354,18 +451,22 @@ type stopTime struct {
 // trips. The context is checked periodically so a slow scan can be canceled.
 func parseGTFSStopTimes(ctx context.Context, zr *zip.Reader, trips map[string]tripInfo) (map[string][]stopTime, error) {
 	tripStops := make(map[string][]stopTime, len(trips))
-	var n int
-	err := forEachCSVRow(zr, fStopTimes, false, func(r csvRow) error {
+	var n, kept int
+	cols := []string{"trip_id", "stop_sequence", "stop_id"}
+	err := forEachCSVRow(zr, fStopTimes, false, cols, func(v []string) error {
 		if n++; n&0xFFFF == 0 { // ~ every 65k rows
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 		}
-		tid := r.get("trip_id")
+		tid := v[0]
 		if _, ok := trips[tid]; !ok {
 			return nil // not a TLT trip
 		}
-		tripStops[tid] = append(tripStops[tid], stopTime{seq: atoi(r.get("stop_sequence")), id: r.get("stop_id")})
+		if kept++; kept > gtfsMaxStopTimeRows {
+			return fmt.Errorf("more than %d TLT stop_time rows (feed hostile or broken)", gtfsMaxStopTimeRows)
+		}
+		tripStops[tid] = append(tripStops[tid], stopTime{seq: atoi(v[1]), id: v[2]})
 		return nil
 	})
 	if err != nil {
@@ -374,24 +475,21 @@ func parseGTFSStopTimes(ctx context.Context, zr *zip.Reader, trips map[string]tr
 	return tripStops, nil
 }
 
-// buildPatterns collapses trips into distinct directional stop sequences. Trips
-// whose service runs today are preferred; if none are active (e.g. a stale
-// calendar) it falls back to every trip so planning still works.
+// buildPatterns collapses trips into distinct directional stop sequences.
+// Trips whose service does not run today were already dropped by
+// parseGTFSTrips (falling back to all trips when the calendar is stale), so
+// every trip here is a candidate.
 func (gd *gtfsData) buildPatterns(trips map[string]tripInfo, tripStops map[string][]stopTime) {
-	anyActive := false
-	for _, t := range trips {
-		if t.active {
-			anyActive = true
-			break
-		}
+	// Each candidate keeps the joined stop list computed for dedupe so the
+	// sort below can compare it instead of re-joining O(n log n) times.
+	type candidate struct {
+		pat    pattern
+		joined string
 	}
-
+	var cands []candidate
 	seen := make(map[string]bool)
 	for tid, sts := range tripStops {
 		t := trips[tid]
-		if anyActive && !t.active {
-			continue
-		}
 		if len(sts) < 2 {
 			continue
 		}
@@ -400,40 +498,48 @@ func (gd *gtfsData) buildPatterns(trips map[string]tripInfo, tripStops map[strin
 		for i := range sts {
 			ids[i] = sts[i].id
 		}
-		sig := t.routeID + "|" + strings.Join(ids, ",")
+		joined := strings.Join(ids, ",")
+		sig := t.routeID + "|" + joined
 		if seen[sig] {
 			continue
 		}
 		seen[sig] = true
 		rt := gd.routes[t.routeID]
-		gd.patterns = append(gd.patterns, pattern{
-			routeID:   t.routeID,
-			shortName: rt.shortName,
-			transport: rt.transport,
-			headsign:  t.headsign,
-			stops:     ids,
+		cands = append(cands, candidate{
+			pat: pattern{
+				routeID:   t.routeID,
+				shortName: rt.shortName,
+				transport: rt.transport,
+				headsign:  t.headsign,
+				stops:     ids,
+			},
+			joined: joined,
 		})
 	}
 
 	// Deterministic order so equal-cost plans resolve identically across runs.
-	sort.Slice(gd.patterns, func(i, j int) bool {
-		a, b := gd.patterns[i], gd.patterns[j]
-		if a.routeID != b.routeID {
-			return a.routeID < b.routeID
+	sort.Slice(cands, func(i, j int) bool {
+		a, b := cands[i], cands[j]
+		if a.pat.routeID != b.pat.routeID {
+			return a.pat.routeID < b.pat.routeID
 		}
-		if len(a.stops) != len(b.stops) {
-			return len(a.stops) > len(b.stops)
+		if len(a.pat.stops) != len(b.pat.stops) {
+			return len(a.pat.stops) > len(b.pat.stops)
 		}
-		return strings.Join(a.stops, ",") < strings.Join(b.stops, ",")
+		return a.joined < b.joined
 	})
+	gd.patterns = make([]pattern, len(cands))
+	for i := range cands {
+		gd.patterns[i] = cands[i].pat
+	}
 }
 
 // buildStations groups the stops that patterns visit into stations (by normalized
 // name, so transfers between a station's platforms are allowed) and derives the
 // per-pattern station index plus the station→patterns adjacency the planner walks.
 func (gd *gtfsData) buildStations() {
-	gd.stationOf = make(map[string]string)
-	gd.stationStops = make(map[string][]string)
+	gd.stationOf = make(map[string]string, len(gd.stops))
+	gd.stationStops = make(map[string][]string, len(gd.stops))
 	gd.stationToPatterns = make(map[string][]int)
 
 	stationFor := func(id string) string {
@@ -452,16 +558,24 @@ func (gd *gtfsData) buildStations() {
 		return key
 	}
 
-	seenStationPattern := make(map[string]bool)
+	type stationPattern struct {
+		key string
+		pi  int
+	}
+	seenStationPattern := make(map[stationPattern]bool)
 	for pi := range gd.patterns {
 		p := &gd.patterns[pi]
 		p.stationIndex = make(map[string]int, len(p.stops))
+		// stationKeys mirrors stops so the planner's innermost loop can index
+		// a slice instead of hashing a map per stop visited.
+		p.stationKeys = make([]string, len(p.stops))
 		for i, id := range p.stops {
 			key := stationFor(id)
+			p.stationKeys[i] = key
 			if _, ok := p.stationIndex[key]; !ok {
 				p.stationIndex[key] = i
 			}
-			sk := key + "\x00" + strconv.Itoa(pi)
+			sk := stationPattern{key: key, pi: pi}
 			if !seenStationPattern[sk] {
 				seenStationPattern[sk] = true
 				gd.stationToPatterns[key] = append(gd.stationToPatterns[key], pi)
@@ -506,24 +620,16 @@ func stationKey(name string) string {
 
 // --- CSV helpers ---
 
-// csvRow is a header-indexed view of one CSV record, so fields are read by column
-// name regardless of column order.
-type csvRow struct {
-	idx map[string]int
-	rec []string
-}
-
-// get returns the trimmed value of a named column, or "" when absent.
-func (r csvRow) get(col string) string {
-	if i, ok := r.idx[col]; ok && i < len(r.rec) {
-		return strings.TrimSpace(r.rec[i])
-	}
-	return ""
-}
-
-// forEachCSVRow opens a member and invokes fn per data row. A missing member is an
-// error unless optional is set (in which case it is skipped).
-func forEachCSVRow(zr *zip.Reader, name string, optional bool, fn func(csvRow) error) error {
+// forEachCSVRow opens a member and invokes fn once per data row with the
+// trimmed values of the requested columns, in the requested order (absent
+// columns yield ""). Column names are resolved against the header once, so
+// the per-row work is plain slice indexing — stop_times.txt alone has
+// millions of rows, and a map lookup per field there costs real time. The
+// vals slice is reused across rows; fn must not retain it. A missing member
+// is an error unless optional is set (in which case it is skipped). The
+// member's decompressed bytes are capped per gtfsMemberMaxBytes; exceeding
+// the cap is an error, not a truncation.
+func forEachCSVRow(zr *zip.Reader, name string, optional bool, cols []string, fn func(vals []string) error) error {
 	rc, err := openZipMember(zr, name)
 	if err != nil {
 		if optional {
@@ -532,12 +638,36 @@ func forEachCSVRow(zr *zip.Reader, name string, optional bool, fn func(csvRow) e
 		return err
 	}
 	defer rc.Close()
-	return readCSV(rc, fn)
+	var r io.Reader = rc
+	if max, ok := gtfsMemberMaxBytes[name]; ok {
+		r = &cappedReader{r: rc, remaining: max, name: name}
+	}
+	return readCSV(r, cols, fn)
 }
 
-// readCSV streams a CSV, mapping the header to column indices and calling fn for
-// each subsequent record. It tolerates ragged rows and reuses the record buffer.
-func readCSV(r io.Reader, fn func(csvRow) error) error {
+// cappedReader errors once more than `remaining` bytes have been read, unlike
+// io.LimitReader, whose silent EOF would let an oversize member parse as a
+// complete, truncated file. It may read up to one buffer past the cap before
+// erroring, which is fine — the point is detection, not a byte-exact bound.
+type cappedReader struct {
+	r         io.Reader
+	remaining int64
+	name      string
+}
+
+func (c *cappedReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.remaining -= int64(n)
+	if c.remaining < 0 {
+		return n, fmt.Errorf("gtfs: %s exceeds decompressed size cap", c.name)
+	}
+	return n, err
+}
+
+// readCSV streams a CSV, resolving the requested column names against the
+// header once, then calling fn with the trimmed values per record. It
+// tolerates ragged rows and reuses both the record and vals buffers.
+func readCSV(r io.Reader, cols []string, fn func(vals []string) error) error {
 	cr := csv.NewReader(r)
 	cr.FieldsPerRecord = -1
 	cr.ReuseRecord = true
@@ -549,12 +679,20 @@ func readCSV(r io.Reader, fn func(csvRow) error) error {
 		}
 		return err
 	}
-	idx := make(map[string]int, len(header))
-	for i, h := range header {
-		idx[trimBOM(strings.TrimSpace(h))] = i
+	idx := make([]int, len(cols))
+	for i := range idx {
+		idx[i] = -1
+	}
+	for j, h := range header {
+		h = trimBOM(strings.TrimSpace(h))
+		for i, c := range cols {
+			if c == h {
+				idx[i] = j
+			}
+		}
 	}
 
-	row := csvRow{idx: idx}
+	vals := make([]string, len(cols))
 	for {
 		rec, err := cr.Read()
 		if err == io.EOF {
@@ -563,8 +701,14 @@ func readCSV(r io.Reader, fn func(csvRow) error) error {
 		if err != nil {
 			return err
 		}
-		row.rec = rec
-		if err := fn(row); err != nil {
+		for i, j := range idx {
+			if j >= 0 && j < len(rec) {
+				vals[i] = strings.TrimSpace(rec[j])
+			} else {
+				vals[i] = ""
+			}
+		}
+		if err := fn(vals); err != nil {
 			return err
 		}
 	}

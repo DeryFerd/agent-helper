@@ -6,14 +6,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/bepitulaz/agent-helper/internal/output"
 )
 
 // transientError marks a failure worth retrying (rate limit, request timeout,
 // 5xx, network blip, truncated body). Fatal errors (bad key, bad request) are
-// returned bare.
-type transientError struct{ err error }
+// returned bare. retryAfter carries the server's Retry-After request, when
+// one accompanied the failure; zero means the server expressed no preference.
+type transientError struct {
+	err        error
+	retryAfter time.Duration
+}
 
 func (e *transientError) Error() string { return e.err.Error() }
 func (e *transientError) Unwrap() error { return e.err }
@@ -22,6 +29,16 @@ func (e *transientError) Unwrap() error { return e.err }
 func isTransient(err error) bool {
 	var te *transientError
 	return errors.As(err, &te)
+}
+
+// retryAfterOf extracts the server-requested retry delay from a transient
+// error, or zero.
+func retryAfterOf(err error) time.Duration {
+	var te *transientError
+	if errors.As(err, &te) {
+		return te.retryAfter
+	}
+	return 0
 }
 
 // stripTransient removes a leading transientError marker so a terminal wrapper
@@ -78,18 +95,45 @@ func statusError(action string, resp *http.Response) error {
 
 	err := errors.New(msg)
 	if transientStatus(code) {
-		return &transientError{err: err} // retryable
+		return &transientError{err: err, retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"))}
 	}
 	return err
 }
 
+// maxRetryAfter clamps a server-requested delay: an absurd Retry-After must
+// not park the retry loop (the context deadline would still fire, but only
+// after silently wasting the whole budget).
+const maxRetryAfter = time.Minute
+
+// parseRetryAfter parses a Retry-After header — delay-seconds or an HTTP
+// date — returning 0 for absent or malformed values.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(v); err == nil {
+		if secs <= 0 {
+			return 0
+		}
+		return min(time.Duration(secs)*time.Second, maxRetryAfter)
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return min(d, maxRetryAfter)
+		}
+	}
+	return 0
+}
+
 // bodySnippet reads a short, single-line slice of a response body for use in an
-// error message. It caps the read and collapses whitespace so a multi-line HTML
-// or JSON error page stays compact and on one line.
+// error message. It caps the read and collapses whitespace and control
+// characters so a multi-line (or hostile) HTML/JSON error page stays compact,
+// on one line, and free of terminal escape sequences.
 func bodySnippet(body io.Reader) string {
 	const snippetLimit = 512
 	data, _ := io.ReadAll(io.LimitReader(body, snippetLimit))
-	return strings.Join(strings.Fields(string(data)), " ")
+	return output.Line(string(data))
 }
 
 // sleep waits d, or returns early with the context error if the context ends

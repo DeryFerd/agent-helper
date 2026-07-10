@@ -52,7 +52,7 @@ type RouteStop struct {
 // Routes returns the parsed routes database, fetching and caching it on first call.
 func (c *Client) Routes(ctx context.Context) ([]Route, error) {
 	c.routesOnce.Do(func() {
-		data, err := c.get(ctx, pathRoutes)
+		data, err := c.getStatic(ctx, pathRoutes, cacheNameRoutes)
 		if err != nil {
 			c.routesErr = err
 			return
@@ -288,13 +288,20 @@ type LineInfo struct {
 }
 
 // LineInfo returns the directions of the given line, optionally filtered by
-// transport type (empty matches all types).
+// transport type (empty matches all types). The two static files are
+// independent, so they are fetched concurrently — both are sync.Once-cached
+// on the Client, making the second accessors below free.
 func (c *Client) LineInfo(ctx context.Context, line, transport string) (*LineInfo, error) {
+	stopsErr := make(chan error, 1)
+	go func() {
+		_, err := c.Stops(ctx)
+		stopsErr <- err
+	}()
 	routes, err := c.Routes(ctx)
-	if err != nil {
-		return nil, err
+	if serr := <-stopsErr; err == nil {
+		err = serr
 	}
-	if _, err := c.Stops(ctx); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return &LineInfo{

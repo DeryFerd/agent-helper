@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 )
 
 // Notice is a sink for human-facing diagnostics. Callers wire it to stderr so it
@@ -85,20 +86,28 @@ func NewOrchestrator(opts Options) (*Orchestrator, error) {
 
 // Search runs the query against providers in order, applying the fallback policy.
 // On success it sets Response.Provider to whichever backend served the results.
+//
+// A provider that is not the last in line runs under a soft deadline of ~70%
+// of the remaining budget: without it, a hanging-but-connected primary eats
+// the entire shared timeout and the fallback never gets to run.
 func (o *Orchestrator) Search(ctx context.Context, q Query) (*Response, error) {
 	var attempted []error
 	for i, p := range o.providers {
-		resp, err := p.Search(ctx, q)
+		hasFallback := i+1 < len(o.providers)
+		resp, err := searchWithBudget(ctx, p, q, hasFallback)
 		if err == nil {
 			resp.Provider = p.Name()
 			return resp, nil
 		}
 		attempted = append(attempted, err)
 
-		if !shouldFallback(err) {
+		// A soft-deadline expiry is this provider's failure, not the
+		// caller's: fall back as long as the caller's context is alive.
+		softTimeout := errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil
+		if !shouldFallback(err) && !softTimeout {
 			return nil, err // bad request, cancellation: no point trying another provider
 		}
-		if i+1 < len(o.providers) {
+		if hasFallback {
 			next := o.providers[i+1]
 			o.notice("%s unavailable (%s); falling back to %s", p.Name(), fallbackReason(err), next.Name())
 			continue
@@ -109,6 +118,26 @@ func (o *Orchestrator) Search(ctx context.Context, q Query) (*Response, error) {
 	return nil, ErrNoProvider
 }
 
+// searchWithBudget runs one provider, capping a non-final provider at ~70% of
+// the time remaining so the next one still has budget to run.
+func searchWithBudget(ctx context.Context, p Provider, q Query, hasFallback bool) (*Response, error) {
+	if !hasFallback {
+		return p.Search(ctx, q)
+	}
+	dl, ok := ctx.Deadline()
+	if !ok {
+		return p.Search(ctx, q)
+	}
+	remaining := time.Until(dl)
+	if remaining <= 0 {
+		return p.Search(ctx, q) // already expired; let the provider surface it
+	}
+	soft := remaining * 7 / 10
+	sctx, cancel := context.WithTimeout(ctx, soft)
+	defer cancel()
+	return p.Search(sctx, q)
+}
+
 func fallbackReason(err error) string {
 	var qe *QuotaError
 	if errors.As(err, &qe) {
@@ -116,6 +145,9 @@ func fallbackReason(err error) string {
 			return fmt.Sprintf("%s, retry-after %s", qe.Reason, qe.RetryAfter)
 		}
 		return qe.Reason
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "timed out"
 	}
 	return "transient error"
 }

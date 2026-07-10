@@ -22,10 +22,12 @@ func Render(w io.Writer, run *Run, asJSON bool) error {
 
 func renderText(w io.Writer, run *Run) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Run %s — %s\n", run.ID, run.Status)
+	fmt.Fprintf(&b, "Run %s — %s\n", output.Line(run.ID), output.Line(run.Status))
 	fmt.Fprintf(&b, "Cost: $%.4f\n\n", run.CostDollars.Total)
 
-	body := runBody(run)
+	// The body is remote model output: keep its line structure but strip
+	// terminal control sequences.
+	body := output.Text(runBody(run))
 	b.WriteString(body)
 	if !strings.HasSuffix(body, "\n") {
 		b.WriteByte('\n')

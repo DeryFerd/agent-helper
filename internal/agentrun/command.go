@@ -75,10 +75,15 @@ func NewCommand() *cobra.Command {
 				effTimeout = timeout
 			}
 
+			endpoint := cfg.Get(envExaAgentBaseURL)
+			if err := httpx.ValidateKeyedBaseURL(envExaAgentBaseURL, endpoint); err != nil {
+				return &clierr.ConfigError{Msg: err.Error()}
+			}
+
 			client := NewClient(Options{
 				APIKey:   cfg.Get(envExaKey),
 				Client:   httpx.New(),
-				Endpoint: cfg.Get(envExaAgentBaseURL),
+				Endpoint: endpoint,
 				Notice:   log.NoticeForCommand(cmd, "exa_agent_run", "notice"),
 			})
 
@@ -102,7 +107,7 @@ func NewCommand() *cobra.Command {
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit the full run object as JSON instead of text")
 	cmd.Flags().StringSliceVar(&sources, "source", []string{"fiber"}, "Connect data source(s), repeatable (fiber, similarweb, baselayer, …)")
 	cmd.Flags().StringVar(&effort, "effort", "", "cost/effort preset: minimal|low|medium|high|xhigh|auto (default: server's)")
-	cmd.Flags().StringVar(&schema, "schema", "", "output JSON Schema: inline JSON or @path/to/file (default: {\"type\":\"object\"})")
+	cmd.Flags().StringVar(&schema, "schema", "", "output JSON Schema: inline JSON or @path/to/file.json (default: {\"type\":\"object\"})")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "overall timeout for create+poll, e.g. 5m (0 = 3m default)")
 
 	return cmd
@@ -129,6 +134,12 @@ func resolveSchema(flag string) (json.RawMessage, error) {
 		path := strings.TrimSpace(flag[1:])
 		if path == "" {
 			return nil, &clierr.UsageError{Msg: "--schema: no file path after '@'"}
+		}
+		// The CLI is driven by LLM agents; requiring a .json extension keeps a
+		// prompt-injected "--schema @~/.aws/credentials"-style flag from
+		// shipping an arbitrary local file to the upstream provider.
+		if !strings.HasSuffix(strings.ToLower(path), ".json") {
+			return nil, &clierr.UsageError{Msg: fmt.Sprintf("--schema: file %q must have a .json extension", path)}
 		}
 		// Stat first so we reject oversize files without allocating a
 		// multi-gigabyte buffer. os.ReadFile below would still respect the

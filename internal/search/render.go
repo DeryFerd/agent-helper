@@ -26,14 +26,17 @@ func renderText(w io.Writer, resp *Response) error {
 	fmt.Fprintf(&b, "Provider: %s — %d result%s for %q\n\n",
 		resp.Provider, len(resp.Results), plural(len(resp.Results)), resp.Query)
 	for i, r := range resp.Results {
-		title := r.Title
+		// Titles, URLs, and snippets are remote-controlled: force each onto a
+		// single clean line so a hostile page can't forge extra result entries
+		// or emit terminal escape sequences.
+		title := output.Line(r.Title)
 		if title == "" {
 			title = "(untitled)"
 		}
 		fmt.Fprintf(&b, "%d. %s\n", i+1, title)
-		fmt.Fprintf(&b, "   %s\n", r.URL)
-		if r.Snippet != "" {
-			fmt.Fprintf(&b, "   %s\n", r.Snippet)
+		fmt.Fprintf(&b, "   %s\n", output.Line(r.URL))
+		if s := output.Line(r.Snippet); s != "" {
+			fmt.Fprintf(&b, "   %s\n", s)
 		}
 		if i < len(resp.Results)-1 {
 			b.WriteByte('\n')

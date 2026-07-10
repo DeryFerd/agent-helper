@@ -39,7 +39,8 @@ func RenderRoutePlan(w io.Writer, plan *RoutePlan, asJSON bool) error {
 		if i > 0 {
 			fmt.Fprintf(&b, "  → transfer at %s\n", refLabel(leg.Board))
 		}
-		fmt.Fprintf(&b, "  Leg %d: %s %s → %s\n", i+1, transportLabel(leg.Transport), leg.RouteNum, leg.Direction)
+		fmt.Fprintf(&b, "  Leg %d: %s %s → %s\n", i+1, transportLabel(leg.Transport),
+			output.Line(leg.RouteNum), output.Line(leg.Direction))
 		fmt.Fprintf(&b, "    board:  %s\n", refLabel(leg.Board))
 		fmt.Fprintf(&b, "    alight: %s (%d stops)\n", refLabel(leg.Alight), leg.Hops)
 	}
@@ -69,7 +70,7 @@ func RenderDepartures(w io.Writer, view *DepartureView, asJSON bool) error {
 		fmt.Fprintf(&b, "No stops match --stop %q.\n", view.Query)
 		return writeString(w, b.String())
 	}
-	fmt.Fprintf(&b, "Departures from %s (as of %s)\n", view.Stop.Name, view.ReferenceTime)
+	fmt.Fprintf(&b, "Departures from %s (as of %s)\n", output.Line(view.Stop.Name), view.ReferenceTime)
 	if len(view.Departures) == 0 {
 		b.WriteString("  (no upcoming departures)\n")
 		return writeString(w, b.String())
@@ -80,7 +81,8 @@ func RenderDepartures(w io.Writer, view *DepartureView, asJSON bool) error {
 			lf = "  ♿"
 		}
 		fmt.Fprintf(&b, "  %-6s %-4s %-8s %-6s → %s%s\n",
-			d.Expected, d.In, transportLabel(d.Transport), d.RouteNum, d.Destination, lf)
+			d.Expected, d.In, transportLabel(d.Transport),
+			output.Line(d.RouteNum), output.Line(d.Destination), lf)
 	}
 	return writeString(w, b.String())
 }
@@ -104,7 +106,7 @@ func RenderLineInfo(w io.Writer, info *LineInfo, asJSON bool) error {
 		if i > 0 {
 			b.WriteByte('\n')
 		}
-		fmt.Fprintf(&b, "%s %s → %s\n", transportLabel(d.Transport), info.Line, d.Direction)
+		fmt.Fprintf(&b, "%s %s → %s\n", transportLabel(d.Transport), info.Line, output.Line(d.Direction))
 		if d.WeekdayNames != "" {
 			fmt.Fprintf(&b, "  runs: %s\n", d.WeekdayNames)
 		}
@@ -136,12 +138,13 @@ func transportLabel(t string) string {
 	}
 }
 
-// refLabel renders a stop reference, preferring its name and falling back to ID.
+// refLabel renders a stop reference, preferring its name and falling back to
+// ID. Both come from the remote feed, so they are sanitized for text output.
 func refLabel(r StopRef) string {
-	if r.Name != "" {
-		return r.Name
+	if name := output.Line(r.Name); name != "" {
+		return name
 	}
-	return "#" + r.ID
+	return "#" + output.Line(r.ID)
 }
 
 func writeString(w io.Writer, s string) error {

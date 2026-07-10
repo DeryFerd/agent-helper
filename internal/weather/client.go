@@ -8,7 +8,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -138,7 +137,7 @@ func (c *Client) get(ctx context.Context, rawURL string) ([]byte, error) {
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return nil, fmt.Errorf("weather: GET %s: unexpected HTTP %d", rawURL, resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, httpx.MaxResponseBytes))
+	data, err := httpx.ReadAll(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("weather: reading response: %w", err)
 	}

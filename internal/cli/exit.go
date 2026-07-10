@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bepitulaz/agent-helper/internal/clierr"
+	"github.com/bepitulaz/agent-helper/internal/output"
 	"github.com/bepitulaz/agent-helper/internal/search"
 )
 
@@ -58,7 +59,9 @@ func Handle(err error, stderr io.Writer) int {
 	case errors.Is(err, context.DeadlineExceeded):
 		fmt.Fprintln(stderr, "error: request timed out")
 	default:
-		fmt.Fprintf(stderr, "error: %s\n", err.Error())
+		// Error text can quote upstream response bodies; sanitize so a
+		// hostile upstream can't smuggle control sequences onto stderr.
+		fmt.Fprintf(stderr, "error: %s\n", output.Line(err.Error()))
 	}
 	return ExitCodeFor(err)
 }

@@ -26,6 +26,11 @@ const DefaultEndpoint = "https://api.exa.ai/agent/runs"
 
 const (
 	defaultPollInterval = 2 * time.Second
+	// maxPollInterval caps the growing poll/backoff interval. Agent runs take
+	// minutes; polling a multi-minute run every 2s is ~30 requests/min for no
+	// information, so the interval doubles per poll up to this cap (the cost
+	// is at most maxPollInterval of completion-detection latency).
+	maxPollInterval = 15 * time.Second
 	// maxTransientRetries bounds how many times a single request (the create, or
 	// one poll) is retried on transient failures before we give up, independent of
 	// the overall deadline.
@@ -173,10 +178,12 @@ func (c *Client) Run(ctx context.Context, req Request) (*Run, error) {
 		return nil, err
 	}
 
+	interval := c.pollEvery
 	for !run.isTerminal() {
-		if err := sleep(ctx, c.pollEvery); err != nil {
+		if err := sleep(ctx, interval); err != nil {
 			return nil, err // context canceled or deadline exceeded
 		}
+		interval = c.nextInterval(interval)
 		id := run.ID
 		run, err = c.retry(ctx, "polling run "+id, func() (*Run, error) {
 			return c.getRun(ctx, id)
@@ -188,12 +195,29 @@ func (c *Client) Run(ctx context.Context, req Request) (*Run, error) {
 	return finish(run)
 }
 
+// nextInterval doubles a poll/backoff interval, capped at maxPollInterval (or
+// at the configured base interval when that is larger).
+func (c *Client) nextInterval(d time.Duration) time.Duration {
+	max := maxPollInterval
+	if c.pollEvery > max {
+		max = c.pollEvery
+	}
+	if d *= 2; d > max {
+		return max
+	}
+	return d
+}
+
 // retry runs op, retrying transient failures (rate limit, 5xx, timeout, network
-// blip, truncated body) up to maxTransientRetries times with a poll-interval
-// backoff. Context end and non-transient errors are returned immediately. The
-// give-up error is terminal — it does not report as transient — so callers never
-// re-retry an exhausted request.
+// blip, truncated body) up to maxTransientRetries times with a doubling
+// backoff that honors the server's Retry-After when it asks for longer — a
+// constant delay against a rate-limiting endpoint burns the retry budget
+// fastest exactly when the server asked for patience. Context end and
+// non-transient errors are returned immediately. The give-up error is
+// terminal — it does not report as transient — so callers never re-retry an
+// exhausted request.
 func (c *Client) retry(ctx context.Context, action string, op func() (*Run, error)) (*Run, error) {
+	backoff := c.pollEvery
 	for attempt := 1; ; attempt++ {
 		run, err := op()
 		if err == nil {
@@ -208,8 +232,13 @@ func (c *Client) retry(ctx context.Context, action string, op func() (*Run, erro
 		if attempt >= maxTransientRetries {
 			return nil, fmt.Errorf("exa agent: %s failed after %d transient errors: %w", action, attempt, stripTransient(err))
 		}
-		c.notice("transient error %s (%v); retrying", action, err)
-		if serr := sleep(ctx, c.pollEvery); serr != nil {
+		delay := backoff
+		if ra := retryAfterOf(err); ra > delay {
+			delay = ra
+		}
+		backoff = c.nextInterval(backoff)
+		c.notice("transient error %s (%v); retrying in %s", action, err, delay)
+		if serr := sleep(ctx, delay); serr != nil {
 			return nil, serr
 		}
 	}

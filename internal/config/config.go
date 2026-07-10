@@ -10,8 +10,10 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 )
@@ -82,6 +84,7 @@ func loadKeyFile(path string) map[string]string {
 	if err != nil {
 		return m
 	}
+	warnLoosePerms(path)
 	for _, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -99,6 +102,19 @@ func loadKeyFile(path string) map[string]string {
 		m[key] = unquote(strings.TrimSpace(val))
 	}
 	return m
+}
+
+// warnLoosePerms nags (once per invocation, ssh-style) when the key file is
+// readable by group or others: it holds API keys. Windows has no meaningful
+// Unix permission bits, so the check is skipped there.
+func warnLoosePerms(path string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	if fi, err := os.Stat(path); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		fmt.Fprintf(os.Stderr, "warning: %s is readable by other users (mode %04o); run: chmod 600 %s\n",
+			path, fi.Mode().Perm(), path)
+	}
 }
 
 func unquote(s string) string {

@@ -99,13 +99,21 @@ func newSearchCommand(spec commandSpec) *cobra.Command {
 				effTimeout = timeout
 			}
 
+			exaBase, braveBase := cfg.Get(envExaBaseURL), cfg.Get(envBraveBaseURL)
+			if err := httpx.ValidateKeyedBaseURL(envExaBaseURL, exaBase); err != nil {
+				return &ConfigError{Msg: err.Error()}
+			}
+			if err := httpx.ValidateKeyedBaseURL(envBraveBaseURL, braveBase); err != nil {
+				return &ConfigError{Msg: err.Error()}
+			}
+
 			orch, err := NewOrchestrator(Options{
 				ExaKey:       cfg.Get(envExaKey),
 				BraveKey:     cfg.Get(envBraveKey),
 				Provider:     provider,
 				Client:       httpx.New(),
-				ExaBaseURL:   cfg.Get(envExaBaseURL),
-				BraveBaseURL: cfg.Get(envBraveBaseURL),
+				ExaBaseURL:   exaBase,
+				BraveBaseURL: braveBase,
 				Notice:       log.NoticeForCommand(cmd, "web_search", "notice"),
 			})
 			if err != nil {

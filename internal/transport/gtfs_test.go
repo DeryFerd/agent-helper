@@ -177,7 +177,7 @@ func TestTransportFor(t *testing.T) {
 		{"tallinna-lin_tram_4", 0, "tram"},
 		{"tallinna-lin_trol_1", 800, "trol"},
 		{"tallinna-lin_bus_42", 3, "bus"},
-		{"unknown", 0, "tram"},  // fall back to route_type
+		{"unknown", 0, "tram"}, // fall back to route_type
 		{"unknown", 800, "trol"},
 		{"unknown", 3, "bus"},
 	}

@@ -78,6 +78,21 @@ func DrainClose(body io.ReadCloser) {
 	_ = body.Close()
 }
 
+// ReadAll reads r to EOF, erroring with a MaxResponseBytesError when the body
+// exceeds MaxResponseBytes. Unlike a bare io.LimitReader — which truncates
+// silently, letting an oversize upstream response parse as complete data —
+// overflow is detected and reported.
+func ReadAll(r io.Reader) ([]byte, error) {
+	buf, err := io.ReadAll(io.LimitReader(r, MaxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(buf)) > MaxResponseBytes {
+		return nil, &MaxResponseBytesError{Bytes: int64(len(buf))}
+	}
+	return buf, nil
+}
+
 // DecodeJSON decodes one JSON document from r into v, enforcing three caps:
 //
 //   - MaxResponseBytes on the raw bytes read off the wire.
@@ -112,6 +127,14 @@ func DecodeJSON(r io.Reader, v any) error {
 		// (agentrun) can retry it: the connection may have dropped
 		// mid-stream.
 		return &MaxResponseBytesError{Bytes: int64(len(buf))}
+	}
+
+	// Fast path: a body of N raw bytes yields at most N tokens (every token
+	// spans at least one byte) and at most N decoded string bytes, so when
+	// N <= MaxDecodedTokens (which is < MaxDecodedBytes) neither decoded cap
+	// can fire and the token pass — a second full parse — is pure overhead.
+	if len(buf) <= MaxDecodedTokens {
+		return json.Unmarshal(buf, v)
 	}
 
 	// 2) Single token pass: enforce decoded-byte and token caps together.

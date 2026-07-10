@@ -25,6 +25,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/bepitulaz/agent-helper/internal/output"
 )
 
 // VerboseFlag is the name of the persistent --verbose flag the root
@@ -47,13 +49,13 @@ func New(level, module string, verbose bool, w io.Writer) func(string, ...any) {
 		return func(string, ...any) {}
 	}
 	if !verbose {
-		// Quiet path: "<level>: <msg>\n". Trailing newlines in the
-		// caller's msg are stripped (callers historically passed "\n"
-		// because the helper used not to add one; with the helper
-		// owning the format, the leading-or-trailing whitespace
-		// contract is the caller's job to honor).
+		// Quiet path: "<level>: <msg>\n". Messages can embed remote
+		// values (upstream error bodies, stop names), so the whole
+		// message is forced onto one control-character-free line —
+		// which also strips the trailing "\n" callers historically
+		// passed.
 		return func(format string, args ...any) {
-			msg := strings.TrimRight(fmt.Sprintf(format, args...), "\n")
+			msg := output.Line(fmt.Sprintf(format, args...))
 			fmt.Fprintf(w, "%s: %s\n", level, msg)
 		}
 	}
