@@ -184,6 +184,19 @@ func (c *Client) get(ctx context.Context, rawURL string) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("weather: reading response: %w", err)
 		}
+		// A 2xx with a body that isn't valid JSON is treated as transient:
+		// the connection likely dropped mid-stream (or the upstream served a
+		// half-baked response), and the next attempt will usually see the full
+		// document. This mirrors internal/agentrun's contract for Exa Agent
+		// poll bodies and protects against transient edge failures that would
+		// otherwise be fatal.
+		if !json.Valid(data) {
+			lastErr = fmt.Errorf("weather: GET %s: truncated or invalid JSON body", rawURL)
+			if attempt < maxRetries {
+				continue
+			}
+			return nil, fmt.Errorf("weather: request failed after %d attempts: %w", maxRetries+1, lastErr)
+		}
 		return data, nil
 	}
 

@@ -317,6 +317,69 @@ func TestGetNon429Non5xxNotRetried(t *testing.T) {
 	}
 }
 
+// TestGetRetriesTruncatedBody is the regression test for the fix: a 2xx
+// response with a truncated body (the connection "dropped mid-stream" from
+// the agent's perspective) must be retried on the next attempt, mirroring
+// the contract internal/agentrun pins for Exa Agent poll responses
+// (TestRun_RetriesTruncatedPollBody). Without retry, a one-byte JSON
+// truncation from Open-Meteo's edge is fatal even when the next request
+// would have returned the full document.
+func TestGetRetriesTruncatedBody(t *testing.T) {
+	attempt := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if attempt == 0 {
+			attempt++
+			// Truncated valid JSON: the closing quote/brace is missing.
+			io.WriteString(w, `{"results":[{"id":1,"name":"Tallinn"`)
+			return
+		}
+		attempt++
+		io.WriteString(w, geocodeTallinn)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{GeocodeURL: srv.URL})
+
+	loc, err := c.Geocode(testCtx(t), "Tallinn")
+	if err != nil {
+		t.Fatalf("Geocode with truncated body retries: %v", err)
+	}
+	if loc == nil || loc.Name != "Tallinn" {
+		t.Errorf("Geocode returned %+v, want Tallinn", loc)
+	}
+	if attempt != 2 {
+		t.Errorf("attempt count = %d, want 2 (1 truncated + 1 success)", attempt)
+	}
+}
+
+// TestGetDoesNotRetry4xxThenBadJSON guards the other side: a 4xx that
+// is then followed by a malformed body must not be retried, because the
+// 4xx is a deterministic upstream rejection — the same request would be
+// rejected again. This protects the fix from accidentally retrying every
+// error path.
+func TestGetDoesNotRetry4xxThenBadJSON(t *testing.T) {
+	attempt := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempt++
+		if attempt == 1 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		// Truncated body should never be reached on a non-retryable status.
+		io.WriteString(w, `{"results":[{"id":1`)
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{GeocodeURL: srv.URL})
+
+	_, err := c.Geocode(testCtx(t), "test")
+	if err == nil {
+		t.Fatal("Geocode against HTTP 400: expected error, got nil")
+	}
+	if attempt != 1 {
+		t.Errorf("attempt count = %d, want 1 (400 should not be retried)", attempt)
+	}
+}
+
 func TestIsTransient(t *testing.T) {
 	tests := []struct {
 		name string
