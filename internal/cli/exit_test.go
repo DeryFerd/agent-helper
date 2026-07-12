@@ -82,3 +82,36 @@ func TestRootCommand_HasVerboseFlag(t *testing.T) {
 		t.Errorf("verbose default = %q, want \"false\"", f.DefValue)
 	}
 }
+
+// TestRootCommand_HasVersionFlag verifies the --version flag is registered
+// on the root command. Cobra wires a built-in Bool flag named "version"
+// on the root command's *local* Flags (not PersistentFlags) when
+// root.Version is set. The shorthand is intentionally NOT asserted: cobra
+// suppresses the built-in "-V" when -v is already taken (we use it for
+// --verbose). The test pins the contract that the long form works.
+func TestRootCommand_HasVersionFlag(t *testing.T) {
+	root := NewRootCommand()
+	if root.Version == "" {
+		t.Fatal("root.Version is empty; set it so --version works")
+	}
+	if f := root.Flags().Lookup("version"); f == nil {
+		t.Fatal("version flag not registered on root")
+	}
+}
+
+// TestRootCommand_HasVersionSubcommand verifies a `version` subcommand
+// exists. It is the structured companion to `--version` (which only prints
+// to stderr) — `agent-helper version --json` returns a parseable object.
+func TestRootCommand_HasVersionSubcommand(t *testing.T) {
+	root := NewRootCommand()
+	var found bool
+	for _, c := range root.Commands() {
+		if c.Name() == "version" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("version subcommand not registered on root")
+	}
+}
