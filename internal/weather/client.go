@@ -7,11 +7,13 @@ package weather
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bepitulaz/agent-helper/internal/httpx"
 )
@@ -31,6 +33,12 @@ const (
 	// currentVars/dailyVars are the Open-Meteo variable lists this module requests.
 	currentVars = "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m"
 	dailyVars   = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,wind_speed_10m_max"
+
+	// Retry configuration for transient failures (429, 5xx, network errors).
+	maxRetries      = 3
+	initialBackoff  = 2 * time.Second
+	maxBackoff      = 8 * time.Second
+	backoffMultiple = 2
 )
 
 // Location identifies a place to fetch weather for. It doubles as the geocoding
@@ -120,28 +128,80 @@ func NewClient(opts Options) *Client {
 }
 
 // get performs a GET and returns the (size-capped) body. Non-2xx is a runtime error.
+// Transient errors (429, 5xx, network failures) are retried with exponential backoff.
 func (c *Client) get(ctx context.Context, rawURL string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("weather: building request: %w", err)
-	}
-	req.Header.Set("User-Agent", "agent-helper/1.0")
-	req.Header.Set("Accept", "application/json")
+	var lastErr error
+	backoff := initialBackoff
 
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("weather: request failed: %w", err)
-	}
-	defer httpx.DrainClose(resp.Body)
+	for attempt := 0; attempt <= maxRetries; attempt++ {
+		if attempt > 0 {
+			// Honor context cancellation between retries
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(backoff):
+			}
+			backoff *= backoffMultiple
+			if backoff > maxBackoff {
+				backoff = maxBackoff
+			}
+		}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("weather: GET %s: unexpected HTTP %d", rawURL, resp.StatusCode)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, fmt.Errorf("weather: building request: %w", err)
+		}
+		req.Header.Set("User-Agent", "agent-helper/1.0")
+		req.Header.Set("Accept", "application/json")
+
+		resp, err := c.http.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("weather: request failed: %w", err)
+			if isTransient(err) && attempt < maxRetries {
+				continue
+			}
+			return nil, lastErr
+		}
+
+		// Check status before reading body
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			httpx.DrainClose(resp.Body)
+			lastErr = fmt.Errorf("weather: GET %s: unexpected HTTP %d", rawURL, resp.StatusCode)
+			if attempt < maxRetries {
+				continue
+			}
+			// Exhausted retries - return with attempt count
+			return nil, fmt.Errorf("weather: request failed after %d attempts: %w", maxRetries+1, lastErr)
+		}
+
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			httpx.DrainClose(resp.Body)
+			return nil, fmt.Errorf("weather: GET %s: unexpected HTTP %d", rawURL, resp.StatusCode)
+		}
+
+		data, err := httpx.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("weather: reading response: %w", err)
+		}
+		return data, nil
 	}
-	data, err := httpx.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("weather: reading response: %w", err)
+
+	// Should not reach here, but return last error with attempt count
+	return nil, fmt.Errorf("weather: request failed after %d attempts: %w", maxRetries+1, lastErr)
+}
+
+// isTransient reports whether an error is likely transient (network blip, timeout).
+func isTransient(err error) bool {
+	if err == nil {
+		return false
 	}
-	return data, nil
+	// Context errors are not transient — they're caller-driven cancellation.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	// Network-level failures are transient.
+	return true
 }
 
 // Geocode resolves a place name to its first matching location. A no-match response
