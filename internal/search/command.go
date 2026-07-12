@@ -71,6 +71,7 @@ func newSearchCommand(spec commandSpec) *cobra.Command {
 		provider string
 		timeout  time.Duration
 		full     bool
+		safe     bool
 	)
 
 	cmd := &cobra.Command{
@@ -129,15 +130,15 @@ func newSearchCommand(spec commandSpec) *cobra.Command {
 				return err
 			}
 			applySnippetPolicy(resp, full)
-			return Render(cmd.OutOrStdout(), resp, asJSON)
+			return Render(cmd.OutOrStdout(), resp, asJSON, safe)
 		},
 	}
-
 	cmd.Flags().IntVarP(&count, "count", "n", defaultCount, "number of results (1-25)")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "emit JSON instead of text")
 	cmd.Flags().StringVar(&provider, "provider", "auto", "provider: auto|exa|brave")
 	cmd.Flags().DurationVar(&timeout, "timeout", 0, "request timeout, e.g. 15s (0 = default)")
 	cmd.Flags().BoolVar(&full, "full", false, "return full snippets (no length cap)")
+	cmd.Flags().BoolVar(&safe, "safe", false, "strip control characters from --json output (C0, DEL, C1)")
 
 	return cmd
 }

@@ -34,6 +34,11 @@ OUTPUT
   them uncapped. Zero results is a success (exit 0) and prints:
   No results found for "query".
 
+  --safe with --json strips C0/DEL/C1 control characters from title, url, and
+  snippet so a hostile upstream page cannot smuggle terminal escape sequences or
+  other unprintable bytes into the agent's context. Text output is always
+  sanitized via output.Line; --safe is the opt-in equivalent for --json.
+
 EXIT CODES
   0   success (including zero results)
   1   runtime failure (network, all providers failed, timeout)

@@ -9,11 +9,38 @@ import (
 )
 
 // Render writes the response to w as JSON (asJSON) or agent-readable text.
-func Render(w io.Writer, resp *Response, asJSON bool) error {
+//
+// When asJSON and safe are both true, every result's Title, URL, and Snippet
+// are run through output.Text before encoding. This strips C0 control
+// characters (including ESC, the introducer for ANSI escape sequences),
+// DEL, and the C1 control range, which encoding/json would otherwise leave
+// in the string verbatim. The opt-in design keeps --json byte-exact for
+// existing callers (the agent's own prompt-injection caveat in AGENTS.md
+// already says search-result strings are untrusted); the safe path is
+// for agents that want the CLI to apply the same sanitization the text
+// renderer already does.
+func Render(w io.Writer, resp *Response, asJSON bool, safe bool) error {
 	if asJSON {
+		if safe {
+			sanitizeForJSON(resp)
+		}
 		return output.JSON(w, resp)
 	}
 	return renderText(w, resp)
+}
+
+// sanitizeForJSON rewrites every result's remote-controlled strings so
+// that C0 / DEL / C1 control characters are removed while printable
+// content (including non-ASCII letters) is preserved. output.Text is
+// reused rather than reinventing the rule, so any future tightening
+// (e.g. new control ranges) applies here too.
+func sanitizeForJSON(resp *Response) {
+	for i := range resp.Results {
+		r := &resp.Results[i]
+		r.Title = output.Text(r.Title)
+		r.URL = output.Text(r.URL)
+		r.Snippet = output.Text(r.Snippet)
+	}
 }
 
 func renderText(w io.Writer, resp *Response) error {
