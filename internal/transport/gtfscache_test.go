@@ -78,7 +78,12 @@ func TestGraphCacheCorruptFileMisses(t *testing.T) {
 func TestPlanRouteWritesGraphCache(t *testing.T) {
 	fixedNow(t)
 	cacheHome := t.TempDir()
+	
+	// On Windows, os.UserCacheDir() uses %LocalAppData%, not XDG_CACHE_HOME.
+	// On Unix, it uses XDG_CACHE_HOME or ~/.cache. Set both to ensure the
+	// test cache dir is used across platforms.
 	t.Setenv("XDG_CACHE_HOME", cacheHome)
+	t.Setenv("LocalAppData", cacheHome)
 
 	zipBytes := makeGTFSZip(t, gtfsFiles)
 	mux := http.NewServeMux()
@@ -99,7 +104,13 @@ func TestPlanRouteWritesGraphCache(t *testing.T) {
 		t.Fatalf("first PlanRoute: %v", err)
 	}
 
-	graphPath := filepath.Join(cacheHome, gtfsCacheDir, graphCacheName)
+	// Verify graph cache was written. Use os.UserCacheDir() to get the
+	// actual cache location (which respects LocalAppData on Windows).
+	actualCacheBase, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatalf("os.UserCacheDir(): %v", err)
+	}
+	graphPath := filepath.Join(actualCacheBase, gtfsCacheDir, graphCacheName)
 	if fi, err := os.Stat(graphPath); err != nil || fi.Size() == 0 {
 		t.Fatalf("graph cache not written at %s: %v", graphPath, err)
 	}
