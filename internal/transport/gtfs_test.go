@@ -199,3 +199,82 @@ func TestIsTLTRoute(t *testing.T) {
 		t.Error("non-TLT route wrongly matched")
 	}
 }
+
+func TestOpenZipMember_RejectsPathTraversal(t *testing.T) {
+	// Create a zip with a malicious path traversal member name
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	
+	// Try various path traversal patterns
+	traversalNames := []string{
+		"../../../etc/passwd",
+		"..\\..\\windows\\system32\\config",
+		"routes.txt/../../../etc/passwd",
+		"./../stops.txt",
+	}
+	
+	for _, name := range traversalNames {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		_, _ = w.Write([]byte("malicious"))
+	}
+	
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("zip reader: %v", err)
+	}
+	
+	// Attempt to open each traversal member should fail
+	for _, name := range traversalNames {
+		rc, err := openZipMember(zr, name)
+		if err == nil {
+			rc.Close()
+			t.Errorf("openZipMember(%q) succeeded, want path traversal error", name)
+		}
+		if err != nil && !bytes.Contains([]byte(err.Error()), []byte("path traversal")) {
+			t.Errorf("openZipMember(%q) error = %v, want path traversal error", name, err)
+		}
+	}
+}
+
+func TestOpenZipMember_AllowsCleanPaths(t *testing.T) {
+	// Create a zip with clean member names
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	
+	cleanNames := []string{"routes.txt", "stops.txt", "trips.txt"}
+	for _, name := range cleanNames {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatalf("zip create %s: %v", name, err)
+		}
+		_, _ = w.Write([]byte("valid content"))
+	}
+	
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zip close: %v", err)
+	}
+	
+	zr, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+	if err != nil {
+		t.Fatalf("zip reader: %v", err)
+	}
+	
+	// Clean paths should succeed
+	for _, name := range cleanNames {
+		rc, err := openZipMember(zr, name)
+		if err != nil {
+			t.Errorf("openZipMember(%q) failed: %v, want success", name, err)
+		}
+		if rc != nil {
+			rc.Close()
+		}
+	}
+}
+

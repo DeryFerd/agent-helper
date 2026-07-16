@@ -714,8 +714,17 @@ func readCSV(r io.Reader, cols []string, fn func(vals []string) error) error {
 	}
 }
 
-// openZipMember returns a reader for the named archive member.
+// openZipMember returns a reader for the named archive member. It rejects
+// members whose names contain path traversal sequences (../) as a defense-
+// in-depth measure — archive/zip already sanitizes paths in Go 1.20+, but
+// an explicit check is clearer and safer.
 func openZipMember(zr *zip.Reader, name string) (io.ReadCloser, error) {
+	// Reject path traversal attempts
+	clean := filepath.Clean(name)
+	if clean != name || strings.Contains(name, "..") {
+		return nil, fmt.Errorf("gtfs: member %q contains path traversal", name)
+	}
+	
 	for _, f := range zr.File {
 		if f.Name == name {
 			return f.Open()
