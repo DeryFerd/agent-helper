@@ -140,6 +140,19 @@ func (p *exaProvider) Search(ctx context.Context, q Query) (*Response, error) {
 	}
 
 	res := &Response{Query: q.Terms, Provider: p.Name()}
+	
+	// Parse rate limit headers if present
+	if remaining := resp.Header.Get("X-RateLimit-Remaining"); remaining != "" {
+		if n, err := strconv.Atoi(remaining); err == nil {
+			res.RateLimitRemaining = &n
+		}
+	}
+	if reset := resp.Header.Get("X-RateLimit-Reset"); reset != "" {
+		res.RateLimitResetHeader = reset
+	} else if retryAfter := resp.Header.Get("Retry-After"); retryAfter != "" {
+		res.RateLimitResetHeader = retryAfter
+	}
+	
 	for _, r := range out.Results {
 		res.Results = append(res.Results, Result{
 			Title:   strings.TrimSpace(r.Title),

@@ -179,3 +179,54 @@ func TestExaProvider_ServerError(t *testing.T) {
 		t.Errorf("500 should be fallback-worthy: %v", err)
 	}
 }
+
+func TestExaProvider_IncludesRateLimitHeaders(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-RateLimit-Remaining", "42")
+		w.Header().Set("X-RateLimit-Reset", "1672531200")
+		_, _ = w.Write([]byte(`{"results":[{"title":"Test","url":"https://example.com","highlights":["snippet"]}]}`))
+	}))
+	defer srv.Close()
+
+	p := newExaProvider(srv.Client(), "secret")
+	p.baseURL = srv.URL
+
+	resp, err := p.Search(context.Background(), Query{Terms: "test", Count: 1})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if resp.RateLimitRemaining == nil {
+		t.Fatal("RateLimitRemaining is nil, want 42")
+	}
+	if *resp.RateLimitRemaining != 42 {
+		t.Errorf("RateLimitRemaining = %d, want 42", *resp.RateLimitRemaining)
+	}
+	if resp.RateLimitResetHeader != "1672531200" {
+		t.Errorf("RateLimitResetHeader = %q, want 1672531200", resp.RateLimitResetHeader)
+	}
+}
+
+func TestExaProvider_NoRateLimitHeadersOmitted(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		// No rate limit headers
+		_, _ = w.Write([]byte(`{"results":[]}`))
+	}))
+	defer srv.Close()
+
+	p := newExaProvider(srv.Client(), "secret")
+	p.baseURL = srv.URL
+
+	resp, err := p.Search(context.Background(), Query{Terms: "test", Count: 1})
+	if err != nil {
+		t.Fatalf("Search: %v", err)
+	}
+	if resp.RateLimitRemaining != nil {
+		t.Errorf("RateLimitRemaining = %v, want nil when header absent", resp.RateLimitRemaining)
+	}
+	if resp.RateLimitResetHeader != "" {
+		t.Errorf("RateLimitResetHeader = %q, want empty when header absent", resp.RateLimitResetHeader)
+	}
+}
+
