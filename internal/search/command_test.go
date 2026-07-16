@@ -49,3 +49,23 @@ func TestCommand_NoProviderConfigured(t *testing.T) {
 		t.Fatalf("want ErrNoProvider, got %v", err)
 	}
 }
+
+func TestCommand_QueryTooLong(t *testing.T) {
+	isolateConfig(t)
+	// Build a query that exceeds maxQueryLength (2048)
+	longQuery := make([]byte, 2049)
+	for i := range longQuery {
+		longQuery[i] = 'a'
+	}
+	cmd := NewCommand()
+	cmd.SetArgs([]string{string(longQuery)})
+	err := cmd.Execute()
+	var ue *UsageError
+	if !errors.As(err, &ue) {
+		t.Fatalf("want UsageError for query too long, got %v", err)
+	}
+	if ue.Msg != "search query too long (max 2048 characters)" {
+		t.Errorf("want specific message, got %q", ue.Msg)
+	}
+}
+

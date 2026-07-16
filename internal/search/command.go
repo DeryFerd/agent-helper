@@ -13,9 +13,10 @@ import (
 )
 
 const (
-	defaultCount = 10
-	minCount     = 1
-	maxCount     = 25
+	defaultCount   = 10
+	minCount       = 1
+	maxCount       = 25
+	maxQueryLength = 2048 // Reasonable cap; Exa/Brave reject longer queries with opaque errors
 )
 
 // commandSpec parameterizes a search subcommand. An empty category is a general
@@ -85,6 +86,9 @@ func newSearchCommand(spec commandSpec) *cobra.Command {
 			terms := strings.TrimSpace(strings.Join(args, " "))
 			if terms == "" {
 				return &UsageError{Msg: "missing search query; usage: agent-helper " + commandName(spec.use) + " [query...]"}
+			}
+			if len(terms) > maxQueryLength {
+				return &UsageError{Msg: "search query too long (max 2048 characters)"}
 			}
 			if count < minCount {
 				count = minCount
