@@ -53,16 +53,23 @@ func TestHandle_NilNoOutput(t *testing.T) {
 	}
 }
 
-func TestRootCommand_RegistersWebSearch(t *testing.T) {
+func TestRootCommand_RegistersExpectedSubcommands(t *testing.T) {
 	root := NewRootCommand()
-	var found bool
-	for _, c := range root.Commands() {
-		if c.Name() == "web_search" {
-			found = true
-		}
+	want := map[string]bool{
+		"web_search":        false,
+		"people_search":     false,
+		"company_search":    false,
+		"exa_agent_run":     false,
+		"tallinn_transport": false,
+		"weather":           false,
 	}
-	if !found {
-		t.Error("web_search command not registered on root")
+	for _, c := range root.Commands() {
+		want[c.Name()] = true
+	}
+	for name, found := range want {
+		if !found {
+			t.Errorf("command %q not registered on root", name)
+		}
 	}
 }
 
