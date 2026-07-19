@@ -98,6 +98,41 @@ func TestCommand_HappyPath(t *testing.T) {
 	}
 }
 
+func TestCommand_SchemaFileThroughCommand(t *testing.T) {
+	isolateConfig(t)
+
+	schemaContent := `{"type":"object","properties":{"name":{"type":"string"}}}`
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req runRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Errorf("decode request: %v", err)
+		}
+		if req.OutputSchema == nil {
+			t.Error("outputSchema should not be nil when --schema is provided")
+		}
+		_, _ = w.Write([]byte(`{"id":"run_schema","status":"completed","output":{"text":"ok"}}`))
+	}))
+	defer srv.Close()
+
+	dir := t.TempDir()
+	schemaPath := filepath.Join(dir, "person.json")
+	if err := os.WriteFile(schemaPath, []byte(schemaContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("EXA_API_KEY", "secret")
+	t.Setenv(envExaAgentBaseURL, srv.URL)
+
+	out, _, err := runCmd(t, "--schema", "@"+schemaPath, "find people")
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if !strings.Contains(out, "run_schema") {
+		t.Errorf("output missing run id: %q", out)
+	}
+}
+
 func TestCommand_HappyPathJSON(t *testing.T) {
 	isolateConfig(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
